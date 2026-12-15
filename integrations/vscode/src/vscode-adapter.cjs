@@ -13,6 +13,17 @@ const STATE_LATEST_HTML = "codexProjectChatExporter.latestHtmlIndexPath";
 const STATE_OUTPUT_TARGET = "codexProjectChatExporter.outputDirectoryTarget";
 const STATE_LATEST_HTML_TARGET = "codexProjectChatExporter.latestHtmlIndexTarget";
 const STATE_LAST_SUCCESS = "codexProjectChatExporter.lastSuccessfulExport";
+const STATE_RATING_HINT = "codexProjectChatExporter.ratingHint";
+// The rating hint stays local: a counter in VS Code global state, no network
+// access unless the user explicitly chooses to open the Marketplace page.
+const RATING_HINT = Object.freeze({
+  firstAfterExports: 3,
+  repeatAfterExports: 10,
+  maxPrompts: 3,
+  message: "Is Chat Exporter useful to you? A short rating on the Visual Studio Marketplace helps others find it.",
+  actions: Object.freeze({ rate: "Rate", later: "Later", never: "Don't Ask Again" }),
+  reviewUrl: "https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode&ssr=false#review-details",
+});
 const INCOMPLETE_MARKER_NAME = "EXPORT_INCOMPLETE.txt";
 const COMMANDS = {
   exportMenu: "codexArchive.export",
@@ -540,6 +551,54 @@ function createExtensionAdapter(vscode, injected = {}) {
     });
   }
 
+  function readRatingHintState(context) {
+    const stored = context.globalState.get(STATE_RATING_HINT);
+    const count = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+    return {
+      completedExports: count(stored?.completedExports, 0),
+      nextPromptAt: count(stored?.nextPromptAt, RATING_HINT.firstAfterExports),
+      prompts: count(stored?.prompts, 0),
+      done: stored?.done === true,
+    };
+  }
+
+  // Best effort: a failing state update must never affect a completed export.
+  async function recordExportForRatingHint(context) {
+    try {
+      const state = readRatingHintState(context);
+      if (state.done) return false;
+      const next = { ...state, completedExports: state.completedExports + 1 };
+      await context.globalState.update(STATE_RATING_HINT, next);
+      return next.completedExports >= next.nextPromptAt;
+    } catch {
+      return false;
+    }
+  }
+
+  async function showRatingHint(context) {
+    try {
+      const state = readRatingHintState(context);
+      if (state.done || state.completedExports < state.nextPromptAt) return;
+      const prompts = state.prompts + 1;
+      // Record the prompt before showing it, so an unanswered notification
+      // waits for further exports instead of returning on the next one.
+      await context.globalState.update(STATE_RATING_HINT, {
+        ...state,
+        prompts,
+        nextPromptAt: state.completedExports + RATING_HINT.repeatAfterExports,
+        done: prompts >= RATING_HINT.maxPrompts,
+      });
+      const { rate, later, never } = RATING_HINT.actions;
+      const action = await vscode.window.showInformationMessage(RATING_HINT.message, rate, later, never);
+      if (action === rate || action === never) {
+        await context.globalState.update(STATE_RATING_HINT, { ...readRatingHintState(context), done: true });
+      }
+      if (action === rate) await vscode.env.openExternal(vscode.Uri.parse(RATING_HINT.reviewUrl));
+    } catch {
+      // The hint is optional and must stay silent on any failure.
+    }
+  }
+
   async function exportCurrentWorkspace(context, explicitProfile, documentFormats = []) {
     const workspacePath = await getLocalWorkspacePath();
     if (!workspacePath) return undefined;
@@ -684,6 +743,7 @@ function createExtensionAdapter(vscode, injected = {}) {
       const success = snapshotSuccessfulExport({ version: 1, outputDirectory: openTargets.output.path, htmlIndexPath: openTargets.index.path, ...openTargets });
       await context.globalState.update(STATE_LAST_SUCCESS, success);
       successfulExports.set(context.globalState, success);
+      const ratingHintDue = await recordExportForRatingHint(context);
       const summary = formatExportSummary(result.exportedSessionCount, result.exportedProjectCount);
       outputChannel.appendLine(`Exported ${summary}.`);
       outputChannel.appendLine(`Output directory: ${result.outputDirectory}`);
@@ -697,6 +757,8 @@ function createExtensionAdapter(vscode, injected = {}) {
           writeDiagnostic("success_message_resolved", { action: action === "Open HTML Index" ? "OPEN_INDEX" : action === "Open Export Folder" ? "OPEN_FOLDER" : "DISMISSED", duration_ms: roundDiagnosticMs(performance.now() - adapterExportStartedAt) });
           if (action === "Open HTML Index") await openVerifiedTarget(openTargets.index, openTargets.output);
           if (action === "Open Export Folder") await openVerifiedTarget(openTargets.output);
+          // Only after the success notification is settled, never as a second toast beside it.
+          if (ratingHintDue) await showRatingHint(context);
         },
       );
       return result;
@@ -1180,4 +1242,4 @@ function isWindowsNetworkOrDevicePath(value) {
   return String(value || "").replaceAll("/", "\\").startsWith("\\\\");
 }
 
-module.exports = { SIDEBAR_VIEW, COMMANDS, CONFIG_SECTION, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, createExtensionAdapter, defaultLoadExporter, formatExportSummary, formatRuntimeSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile, safeErrorMessage };
+module.exports = { SIDEBAR_VIEW, COMMANDS, CONFIG_SECTION, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, RATING_HINT, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, STATE_RATING_HINT, createExtensionAdapter, defaultLoadExporter, formatExportSummary, formatRuntimeSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile, safeErrorMessage };

@@ -10,7 +10,7 @@ import { createContext, createFakeVscode, createState, folder } from "./helpers/
 import { buildVsix } from "../scripts/build-vsix.mjs";
 
 const require = createRequire(import.meta.url);
-const { SIDEBAR_VIEW, COMMANDS, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, createExtensionAdapter: createExtensionAdapterCore, defaultLoadExporter, formatExportSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile } = require("../src/vscode-adapter.cjs");
+const { SIDEBAR_VIEW, COMMANDS, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, RATING_HINT, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, STATE_RATING_HINT, createExtensionAdapter: createExtensionAdapterCore, defaultLoadExporter, formatExportSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile } = require("../src/vscode-adapter.cjs");
 
 function createExtensionAdapter(vscode, injected = {}) {
   const recordedPathIdentity = (value) => String(value || "").replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase();
@@ -1775,7 +1775,7 @@ for (const destinationMode of ["empty", "configured"]) {
     fake.config.set("outputDirectory", occupied);
   }
   assert.deepEqual(Buffer.from(JSON.stringify([...fake.config])), configBytes);
-  assert.ok(updates.every(({ key }) => key === STATE_LAST_SUCCESS));
+  assert.ok(updates.every(({ key }) => key === STATE_LAST_SUCCESS || key === STATE_RATING_HINT), "only the last success and the local rating counter are stored");
   assert.deepEqual([...context.workspaceState.values], []);
   assert.deepEqual(await fsp.readFile(source), sourceBytes);
   assert.equal(fs.existsSync(path.join(originalTarget, ".codex-export.lock")), false);
@@ -1975,7 +1975,7 @@ for (const previousSuccess of [false, true]) {
     assert.equal(fake.openDialogs.length, dialogsBeforeNext + 1, `${outcome}: next normal export asks again`);
     assert.equal(calls, attemptsBeforeNext + 1, `${outcome}: runtime lock is released`);
     assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, next);
-    assert.deepEqual([...context.globalState.values.keys()].sort(), [STATE_LAST_SUCCESS].sort());
+    assert.deepEqual([...context.globalState.values.keys()].sort(), [STATE_LAST_SUCCESS, STATE_RATING_HINT].sort());
     console.log(`UX-01 retry ${caseId}: PASS`);
   }
 }
@@ -2604,7 +2604,8 @@ for (const previousKind of ["legacy", "composite"]) {
     const next = `${target}-next`;
     fake.config.set("outputDirectory", next);
     await adapter.exportAllSessions(context);
-    assert.deepEqual(writes, [STATE_LAST_SUCCESS, STATE_LAST_SUCCESS], "exactly one update per successful core result; no legacy follow-up writes");
+    assert.deepEqual(writes.filter(key => key !== STATE_RATING_HINT), [STATE_LAST_SUCCESS, STATE_LAST_SUCCESS], "exactly one update per successful core result; no legacy follow-up writes");
+    assert.deepEqual(writes.filter(key => key === STATE_RATING_HINT), [STATE_RATING_HINT], "the completed export increments only the local rating counter");
     assert.equal(context.globalState.get(STATE_LAST_SUCCESS).version, 1);
     assert.equal(context.globalState.get(STATE_LAST_SUCCESS).outputDirectory, next);
     if (previousKind === "legacy") for (const [key, value] of entries) assert.deepEqual(context.globalState.get(key), value);
@@ -2869,6 +2870,74 @@ for (const allow of [false, true]) {
   const projects = await claude.listRoutableClaudeProjects({ claudeHome: home, maxRouteReadBytes: 1024 });
   assert.deepEqual(projects.map(p => p.cwd), [cwd]);
   await assert.rejects(() => claude.listRoutableClaudeProjects({ claudeHome: home, outputBase: dir }), { code: "OUTPUT_OVERLAPS_SOURCE" });
+}
+
+// Rating hint: local counter only, first after the third completed export,
+// shown after the success notification settled, at most three times.
+async function settleNotifications() {
+  for (let round = 0; round < 5; round += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function createRatingHarness({ answers = [], failRatingState = false } = {}) {
+  const fake = createFakeVscode({ config: { outputDirectory }, infoMessageHandler: (message) => message === RATING_HINT.message ? answers.shift() : undefined });
+  const context = createContext(temp);
+  if (failRatingState) {
+    const update = context.globalState.update;
+    context.globalState.update = async (key, value) => {
+      if (key === STATE_RATING_HINT) throw new Error("Synthetic rating state failure");
+      return update(key, value);
+    };
+  }
+  const adapter = createExtensionAdapter(fake.vscode, { loadExporter: async () => exporter });
+  await adapter.activate(context);
+  const exportOnce = async () => {
+    await fake.registered.get(COMMANDS.exportAllSessions)();
+    await settleNotifications();
+  };
+  const prompts = () => fake.messages.filter((message) => message.message === RATING_HINT.message);
+  return { fake, context, exportOnce, prompts };
+}
+
+{
+  const { fake, context, exportOnce, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.later, RATING_HINT.actions.rate] });
+  await exportOnce();
+  await exportOnce();
+  assert.equal(prompts().length, 0, "no rating hint before the third completed export");
+  await exportOnce();
+  assert.equal(prompts().length, 1, "the rating hint appears after the third completed export");
+  assert.deepEqual(prompts()[0].actions, ["Rate", "Later", "Don't Ask Again"]);
+  const successIndexes = fake.messages.flatMap((message, index) => message.message.startsWith("Exported ") ? [index] : []);
+  assert.ok(fake.messages.indexOf(prompts()[0]) > successIndexes[2], "the rating hint follows the third success notification");
+  assert.equal(fake.opened.length, 0, "Later opens nothing");
+  for (let count = 0; count < RATING_HINT.repeatAfterExports - 1; count += 1) await exportOnce();
+  assert.equal(prompts().length, 1, "Later waits for further exports");
+  await exportOnce();
+  assert.equal(prompts().length, 2, "Later asks again after more completed exports");
+  assert.deepEqual(fake.opened, [RATING_HINT.reviewUrl], "Rate opens only the Marketplace review page");
+  for (let count = 0; count < 25; count += 1) await exportOnce();
+  assert.equal(prompts().length, 2, "after Rate the hint never returns");
+  assert.equal(context.globalState.get(STATE_RATING_HINT).done, true);
+}
+
+{
+  const { fake, exportOnce, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.never] });
+  for (let count = 0; count < 30; count += 1) await exportOnce();
+  assert.equal(prompts().length, 1, "Don't Ask Again ends the hint after one prompt");
+  assert.equal(fake.opened.length, 0);
+}
+
+{
+  const { exportOnce, prompts } = await createRatingHarness();
+  for (let count = 0; count < 60; count += 1) await exportOnce();
+  assert.equal(prompts().length, RATING_HINT.maxPrompts, "unanswered hints stop after the maximum number of prompts");
+}
+
+{
+  const { context, exportOnce, prompts, fake } = await createRatingHarness({ failRatingState: true });
+  for (let count = 0; count < 4; count += 1) await exportOnce();
+  assert.equal(prompts().length, 0, "a failing rating state stays silent");
+  assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory, "a failing rating state must not affect the completed export");
+  assert.equal(fake.messages.filter((message) => message.message.startsWith("Exported ")).length, 4);
 }
 
 const after = await fsp.readFile(sourceFile, "utf8");
