@@ -1119,6 +1119,7 @@ const extensionPackage = JSON.parse(await fsp.readFile(path.resolve(path.dirname
 assert.deepEqual(EXPORT_SCOPES.map(({ label, detail }) => ({ label, detail })), [
   { label: "Current Workspace", detail: "Export sessions recorded for the folder currently open in VS Code" },
   { label: "Project from Codex history…", detail: "Choose sessions recorded for a different, moved or renamed project folder" },
+  { label: "Single Sessions…", detail: "Choose one or more Codex sessions by title, date or folder" },
   { label: "All Sessions", detail: "Export all local Codex sessions" },
 ]);
 assert.deepEqual(DOCUMENT_FORMATS.map(item => item.label), ["Standard formats only", "Add DOCX", "Add PDF", "Add DOCX and PDF"]);
@@ -2869,6 +2870,111 @@ for (const allow of [false, true]) {
   const projects = await claude.listRoutableClaudeProjects({ claudeHome: home, maxRouteReadBytes: 1024 });
   assert.deepEqual(projects.map(p => p.cwd), [cwd]);
   await assert.rejects(() => claude.listRoutableClaudeProjects({ claudeHome: home, outputBase: dir }), { code: "OUTPUT_OVERLAPS_SOURCE" });
+}
+
+{
+  // Single Sessions… lists sessions newest first and exports only the chosen ones.
+  const corePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "bin", "export-codex-project-chats.mjs");
+  const codexCore = await import(pathToFileURL(corePath).href);
+  const home = path.join(temp, "single-session-codex-home");
+  const sessionsDir = path.join(home, "sessions", "2026", "09", "01");
+  await fsp.mkdir(sessionsDir, { recursive: true });
+  for (const [i, id] of ["single-a", "single-b"].entries()) {
+    const at = `2026-09-0${i + 1}T10:00:00.000Z`;
+    const rows = [
+      { type: "session_meta", timestamp: at, payload: { id, cwd: oneWorkspace, timestamp: at } },
+      { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Synthetic." }] } },
+    ];
+    await fsp.writeFile(path.join(sessionsDir, `rollout-${id}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  }
+  await fsp.writeFile(path.join(home, "session_index.jsonl"), JSON.stringify({ id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" }) + "\n");
+  async function runCodex(onPick) {
+    let shown;
+    const results = [];
+    const fake = createFakeVscode({
+      config: { codexHome: home, outputDirectory: path.join(temp, "single-session-codex-output") }, workspaceFolders: [folder(oneWorkspace)],
+      quickPickSelector(items, options) {
+        if (options?.placeHolder === "Choose a conversation source") return items.find(item => item.source === "codex");
+        if (options?.placeHolder === "Choose what to export") return items.find(item => item.scope === "sessions");
+        if (options?.canPickMany) {
+          shown = { items, options };
+          return onPick(items);
+        }
+        return items[0];
+      },
+    });
+    const adapter = createExtensionAdapterCore(fake.vscode, { loadExporter: async () => ({ ...codexCore, async exportArchive(options) {
+      const result = await codexCore.exportArchive(options);
+      results.push(result);
+      return result;
+    } }) });
+    const context = createContext(temp);
+    await adapter.activate(context);
+    const outcome = await fake.registered.get(COMMANDS.exportMenu)().catch(error => error);
+    return { shown, results, fake, outcome };
+  }
+
+  const picked = await runCodex(items => [items.find(item => item.session.sessionId === "single-a")]);
+  assert.equal(picked.shown.options.title, "Choose Codex sessions");
+  assert.deepEqual(picked.shown.items.map(item => item.session.sessionId), ["single-b", "single-a"], "sessions are listed newest first");
+  const titled = picked.shown.items[1];
+  assert.equal([...titled.label].length, 120, "long titles are shortened for display");
+  assert.ok(titled.label.startsWith("First chat xxx") && titled.label.endsWith("…"), "line breaks in titles become spaces");
+  assert.equal(picked.shown.items[0].label, "Untitled session");
+  assert.equal(titled.detail, oneWorkspace);
+  assert.ok(titled.description.startsWith("2026-09-01 · "));
+  assert.equal(picked.results.length, 1);
+  assert.equal(picked.results[0].exportedSessionCount, 1);
+
+  const cancelled = await runCodex(() => []);
+  assert.equal(cancelled.results.length, 0, "an empty choice exports nothing");
+
+  const changed = await runCodex(async items => {
+    await fsp.appendFile(path.join(sessionsDir, "rollout-single-b.jsonl"), JSON.stringify({ type: "event_msg", timestamp: "2026-09-02T11:00:00.000Z", payload: { type: "agent_message", message: "Later." } }) + "\n");
+    return [items.find(item => item.session.sessionId === "single-b")];
+  });
+  assert.equal(changed.results.length, 0, "a session that changed after the choice is not exported");
+  assert.equal(changed.outcome?.code, "RECORDED_PROJECT_INVENTORY_CHANGED");
+
+  const claude = await import("../../../lib/claude-code-export.mjs");
+  const claudeHome = path.join(temp, "single-session-claude-home");
+  const claudeDir = path.join(claudeHome, "projects", "fixture");
+  await fsp.mkdir(claudeDir, { recursive: true });
+  const ids = ["bbbbbbbb-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"];
+  for (const id of ids) {
+    await fsp.writeFile(path.join(claudeDir, id + ".jsonl"), JSON.stringify({ type: "user", uuid: "u-" + id.slice(-4), cwd: oneWorkspace, sessionId: id, timestamp: "2026-09-01T10:00:00.000Z", message: { role: "user", content: "Prompt " + id.slice(-4) } }) + "\n");
+  }
+  const claudeOutput = path.join(temp, "single-session-claude-output");
+  await fsp.mkdir(claudeOutput);
+  let claudeItems;
+  let claudeOptions;
+  let claudeResult;
+  const claudeFake = createFakeVscode({
+    config: { claudeHome, outputDirectory: claudeOutput }, workspaceFolders: [folder(oneWorkspace)],
+    quickPickSelector(items, options) {
+      if (options?.placeHolder === "Choose a conversation source") return items.find(item => item.source === "claude-code");
+      if (options?.placeHolder === "Choose what to export") return items.find(item => item.scope === "sessions");
+      if (options?.canPickMany) {
+        claudeItems = items;
+        return [items.find(item => item.session.sessionId === ids[1])];
+      }
+      return items[0];
+    },
+  });
+  const claudeAdapter = createExtensionAdapterCore(claudeFake.vscode, { loadExporter: async () => ({ ...claude, async exportClaudeCodeArchive(options) {
+    claudeOptions = options;
+    claudeResult = await claude.exportClaudeCodeArchive(options);
+    return claudeResult;
+  } }) });
+  const claudeContext = createContext(temp);
+  await claudeAdapter.activate(claudeContext);
+  await claudeFake.registered.get(COMMANDS.exportMenu)();
+  assert.equal(claudeItems.length, 2);
+  assert.ok(claudeItems.find(item => item.session.sessionId === ids[1]).label.includes("Prompt 2222"));
+  assert.equal(claudeOptions.scope, "sessions");
+  assert.deepEqual(claudeOptions.sessionIds, [ids[1]]);
+  assert.match(claudeOptions.expectedSessionBindings[ids[1]], /^[0-9a-f]{64}$/);
+  assert.equal(claudeResult.exportedSessionCount, 1);
 }
 
 const after = await fsp.readFile(sourceFile, "utf8");

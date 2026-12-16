@@ -7,6 +7,8 @@ node .\bin\export-claude-code-chats.mjs --list
 node .\bin\export-claude-code-chats.mjs --project C:\path\to\project --out C:\cc\claude-export --format docx,pdf
 ```
 
+Single sessions: `--list-sessions` (or `--list-sessions --json`) shows each session ID with its last change, working directory and title. `--session <id>` exports only the transcripts with that ID; repeat it for more. Files outside the chosen sessions are counted in the manifest, not named.
+
 `--list` prints a masked display for reading. For `--project`, use the `cwd` value of the chosen entry from the parsed `--list --json` output, or a local path; see [Project selection](#project-selection).
 
 ## Source

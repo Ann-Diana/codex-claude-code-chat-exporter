@@ -44,12 +44,14 @@ const EXPORT_SOURCES = Object.freeze([{ label: "Codex", source: "codex" }, { lab
 const EXPORT_SCOPES = Object.freeze([
   { label: "Current Workspace", detail: "Export sessions recorded for the folder currently open in VS Code", scope: "project" },
   { label: "Project from Codex history…", detail: "Choose sessions recorded for a different, moved or renamed project folder", scope: "recorded-project" },
+  { label: "Single Sessions…", detail: "Choose one or more Codex sessions by title, date or folder", scope: "sessions" },
   { label: "All Sessions", detail: "Export all local Codex sessions", scope: "all" },
 ]);
 
 const CLAUDE_SCOPES = Object.freeze([
   EXPORT_SCOPES[0],
   { label: "Project from Claude Code history…", detail: "Choose an original recorded working directory", scope: "recorded-project" },
+  { label: "Single Sessions…", detail: "Choose one or more Claude Code sessions by title, date or folder", scope: "sessions" },
   { label: "All Sessions", detail: "Export all local Claude Code sessions", scope: "all" },
 ]);
 
@@ -184,6 +186,26 @@ function createExtensionAdapter(vscode, injected = {}) {
     const exporter = await deps.loadExporter(context, "claude-code");
     const prepared = { exporter, claudeHome };
     if (scope === "all") return { ...prepared, scopeOptions: { scope: "all" } };
+    if (scope === "sessions") {
+      const controller = new AbortController();
+      const sessions = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Finding Claude Code sessions", cancellable: true }, async (_progress, token) => {
+        const cancellation = token?.onCancellationRequested?.(() => controller.abort());
+        try {
+          if (token?.isCancellationRequested) controller.abort();
+          return await exporter.listRoutableClaudeSessions({ claudeHome, outputBase, abortSignal: controller.signal });
+        } finally {
+          cancellation?.dispose?.();
+        }
+      });
+      const show = value => exporter.displayField(value, character => character === "$" || character === "\uFFFD");
+      const chosen = await chooseSessions(sessions.map(session => ({ ...session, date: session.updatedAt })), "Claude Code", show);
+      if (!chosen) return null;
+      return { ...prepared, scopeOptions: {
+        scope: "sessions",
+        sessionIds: chosen.map(session => session.sessionId),
+        expectedSessionBindings: Object.fromEntries(chosen.map(session => [session.sessionId, session.binding])),
+      } };
+    }
     let workspacePath;
     if (scope === "project" && vscode.workspace.workspaceFolders?.length) {
       workspacePath = await getLocalWorkspacePath();
@@ -293,8 +315,13 @@ function createExtensionAdapter(vscode, injected = {}) {
       workspacePath = await getLocalWorkspacePath();
       if (!workspacePath) return null;
     }
-    const inventory = await discoverInventoryWithProgress(exporter, codexHome);
+    const inventory = await discoverInventoryWithProgress(exporter, codexHome, scope === "sessions");
     if (scope === "all") return { exporter, codexHome, scopeOptions: { scope: "all" } };
+    if (scope === "sessions") {
+      if (!Array.isArray(inventory.sessions)) throw createAdapterError("PACKAGED_EXPORTER_API_MISSING", "The packaged exporter cannot list single sessions.");
+      const chosen = await chooseSessions(inventory.sessions.map(session => ({ ...session, date: session.startedAt })), "Codex", displayRecordedPath);
+      return chosen ? { exporter, codexHome, scopeOptions: { scope: "sessions", selectedSessions: chosen } } : null;
+    }
 
     const sameIdentity = deps.sameRecordedPathIdentity || exporter.sameRecordedPathIdentity;
     if (scope === "project") {
@@ -344,21 +371,51 @@ function createExtensionAdapter(vscode, injected = {}) {
     return picked && projects.includes(picked.project) ? picked.project : null;
   }
 
-  async function discoverInventoryWithProgress(exporter, codexHome) {
+  // A plain-text list of sessions, newest first. Titles are shortened and
+  // made visible for display only; the choice returns the original entries.
+  async function chooseSessions(sessions, sourceLabel, show) {
+    if (!sessions.length) {
+      await vscode.window.showWarningMessage(`No ${sourceLabel} sessions were found.`);
+      return null;
+    }
+    const items = sessions.map(session => {
+      const cwd = typeof session.cwd === "string" ? session.cwd : "";
+      const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
+      const title = show(shortenDisplayTitle(session.title));
+      return {
+        label: title || "Untitled session",
+        description: `${formatInventoryDate(session.date)} · ${cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"}`,
+        detail: cwd ? show(cwd) : "No recorded working directory",
+        session,
+      };
+    });
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Choose ${sourceLabel} sessions`,
+      placeHolder: "Search by title, date or folder. Select one or more sessions.",
+      canPickMany: true,
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!Array.isArray(picked) || !picked.length || !picked.every(item => items.includes(item))) return null;
+    writeDiagnostic("sessions_selected", { session_count: picked.length });
+    return picked.map(item => item.session);
+  }
+
+  async function discoverInventoryWithProgress(exporter, codexHome, withTitles = false) {
     const abortController = new AbortController();
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Discovering Codex sessions", cancellable: true }, async (progress, token) => {
       const cancellation = token?.onCancellationRequested?.(() => abortController.abort());
       try {
-        return await discoverRecordedProjectInventory(exporter, codexHome, abortController.signal, (event) => progress.report({ message: event.message }));
+        return await discoverRecordedProjectInventory(exporter, codexHome, abortController.signal, (event) => progress.report({ message: event.message }), withTitles);
       } finally {
         cancellation?.dispose?.();
       }
     });
   }
 
-  async function discoverRecordedProjectInventory(exporter, codexHome, abortSignal, onProgress) {
+  async function discoverRecordedProjectInventory(exporter, codexHome, abortSignal, onProgress, withTitles = false) {
     if (typeof deps.discoverRecordedProjectInventory === "function") {
-      return deps.discoverRecordedProjectInventory({ exporter, codexHome, abortSignal, onProgress });
+      return deps.discoverRecordedProjectInventory({ exporter, codexHome, abortSignal, onProgress, withTitles });
     }
     const { files } = await enumeratePhysicalSources(codexHome, abortSignal);
     const { exportableFiles: discoveredFiles } = exporter.partitionRolloutSources(files);
@@ -373,7 +430,8 @@ function createExtensionAdapter(vscode, injected = {}) {
       entries.push({ ...meta, file: entry.file, sourceRootPath: entry.root, storage: entry.storage });
     }
     throwIfAdapterAborted(abortSignal);
-    return exporter.summarizeRecordedSources(entries, abortSignal);
+    const titleIndex = withTitles ? await exporter.readSessionIndex(deps.path.join(codexHome, "session_index.jsonl"), null, abortSignal) : null;
+    return exporter.summarizeRecordedSources(entries, abortSignal, titleIndex);
   }
 
   // Enumeration precedes both the UI's plain/zstd shadow selection and ID
@@ -590,6 +648,17 @@ function createExtensionAdapter(vscode, injected = {}) {
       pathStyle: config.get("pathStyle", "short"),
       includeTools: getUserOnlyConfigValue("includeTools", false),
     };
+    if (scopeOptions.selectedSessions) {
+      const expectedSessions = scopeOptions.selectedSessions;
+      options.onSelectSessions = ({ sessions }) => {
+        const unchanged = expectedSessions.every(expected => {
+          const current = sessions.find(session => session.sessionId === expected.sessionId);
+          return current && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
+        });
+        if (!unchanged) throw createAdapterError("RECORDED_PROJECT_INVENTORY_CHANGED", "The selected sessions changed before export started. Review the session selection again.");
+        return expectedSessions.map(session => session.sessionId);
+      };
+    }
     if (scopeOptions.selectedProject) {
       const expectedProject = scopeOptions.selectedProject;
       const sameIdentity = deps.sameRecordedPathIdentity || exporter.sameRecordedPathIdentity;
@@ -995,6 +1064,12 @@ function roundDiagnosticMs(value) {
 
 function resolveConfiguredProfile(explicitProfile) {
   return explicitProfile || "complete";
+}
+
+function shortenDisplayTitle(value) {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  const characters = [...text];
+  return characters.length > 120 ? characters.slice(0, 119).join("") + "…" : text;
 }
 
 function formatSessionCount(count) {

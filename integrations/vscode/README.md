@@ -48,7 +48,7 @@ code --install-extension "C:\path\to\codex-project-chat-exporter-vscode-<version
 
 Open **Chat Exporter** in the Activity Bar and select **Export…**, or run **Chat Exporter: Export…**. Choose:
 
-1. **Source and scope** – choose Codex or Claude Code, then Current Workspace, a project from its history or All Sessions.
+1. **Source and scope** – choose Codex or Claude Code, then Current Workspace, a project from its history, Single Sessions or All Sessions.
 2. **Profile** – Complete export, Readable export or, for Codex, Source snapshots.
 3. **Document formats** – standard formats only, DOCX, PDF or both.
 4. **Base folder** – each export creates a new subfolder, for example `Chat-Export_2026-11-29_15-30-00`. If the name already exists, the exporter adds a unique suffix and starts the export without overwriting existing files.
@@ -63,6 +63,7 @@ If the base path is occupied by a file or a file conflict occurs inside a runnin
 
 - **Current Workspace** matches the open local folder against stored `cwd` metadata by exact path identity. It does not inspect arbitrary workspace files or fall back to fuzzy matching.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an exact recorded path from the chosen source even when the former folder no longer exists. Claude Code history shows the chat title for a single session when available, or the folder name and count for several. Search any part of the path or hover over the info icon to read it.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and folder. Search, select one or more and export only those, for example to share one conversation.
 - **All Sessions** includes the selected source’s local sessions, including active and archived sessions for Codex. Claude Code project selection uses the first working directory found within the routing limit; All Sessions also includes unrouted transcripts.
 
 ### Profiles and formats

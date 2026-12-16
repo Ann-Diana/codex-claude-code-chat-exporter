@@ -80,7 +80,7 @@ VS Code must trust the local workspace before the extension can run; the package
 
 The command asks in this order:
 
-1. source (**Codex** or **Claude Code**), then **Current Workspace**, a project from that source’s history or **All Sessions**;
+1. source (**Codex** or **Claude Code**), then **Current Workspace**, a project from that source’s history, **Single Sessions…** or **All Sessions**;
 2. metadata association and, when required, confirmation of a historical recorded path;
 3. profile: **Complete export**, **Readable export** or, for Codex, **Source snapshots**;
 4. format: **Standard formats only**, **Add DOCX**, **Add PDF** or **Add DOCX and PDF**;
@@ -111,6 +111,13 @@ An old path selected from Codex history is passed the same way and does not need
 
 ```powershell
 node .\bin\export-codex-project-chats.mjs --recorded-project "C:\Synthetic\Former Project" --profile complete --out C:\cx\historical
+```
+
+Single sessions by the ID that `--list-sessions` shows (repeat `--session` for more):
+
+```powershell
+node .\bin\export-codex-project-chats.mjs --list-sessions
+node .\bin\export-codex-project-chats.mjs --session 00000000-0000-4000-8000-000000000000 --profile readable --out C:\cx\one-chat
 ```
 
 All detected sessions:
@@ -182,8 +189,9 @@ DOCX and PDF may have different page counts because their layout engines differ.
 
 - **Current Workspace** uses exact stored-path identity for the local VS Code workspace.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an original recorded path for either source. The Codex picker also shows spelling variants, counts, source bytes and date range.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and folder. Choose one or more; only those are exported.
 - **All Sessions** includes all local sessions detected for the selected source.
-- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search.
+- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by their exact ID.
 
 `pathStyle` is a path and filename presentation setting, not an export profile. The default short style uses names such as `md/p001-project/s0001.md`. The readable style uses longer timestamp and title-based names through `--readable-paths` or the VS Code **Path Style** setting.
 
