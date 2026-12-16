@@ -221,6 +221,12 @@ function formatErrorWithHints(error) {
     lines.push("  node ./bin/export-codex-project-chats.mjs --list-sessions");
     lines.push("  node ./bin/export-codex-project-chats.mjs --diagnose");
     lines.push("");
+  } else if (error?.code === "NO_SESSION_MATCH") {
+    lines.push("Try this:");
+    lines.push("  node ./bin/export-codex-project-chats.mjs --list-sessions");
+    lines.push("");
+    lines.push("Copy the session ID exactly as listed. Archived sessions are included unless --no-archived is used.");
+    lines.push("");
   } else if (error?.code === "NO_PROJECT_MATCH") {
     lines.push("Try this:");
     lines.push("  node ./bin/export-codex-project-chats.mjs --list");
@@ -271,6 +277,7 @@ async function exportArchive(options = {}) {
     projectionLifecycleObserver: options._projectionLifecycleObserver,
     exactWorkspacePath: scope === "project" && typeof options.workspacePath === "string",
     onSelectRecordedProject: options.onSelectRecordedProject,
+    onSelectSessions: options.onSelectSessions,
     abortSignal: options.abortSignal,
   });
   return runCommand(context, { print: false });
@@ -279,8 +286,13 @@ async function exportArchive(options = {}) {
 function argsFromExportOptions(options) {
   const next = {};
   const scope = options.scope || (options.workspacePath ? "project" : "all");
-  if (!["all", "project", "recorded-project"].includes(scope)) throw new ExportError("INVALID_EXPORT_SCOPE", "Unsupported export scope");
+  if (!["all", "project", "recorded-project", "sessions"].includes(scope)) throw new ExportError("INVALID_EXPORT_SCOPE", "Unsupported export scope");
   if (scope === "all") next.all = true;
+  else if (scope === "sessions") {
+    if (options.sessionIds !== undefined && (!Array.isArray(options.sessionIds) || !options.sessionIds.length || !options.sessionIds.every(isValidSessionIdArgument))) throw new ExportError("INVALID_SESSION_SELECTION", "Session IDs must be a nonempty list of session IDs");
+    if (!options.sessionIds && typeof options.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires session IDs or a selection callback");
+    next.session = options.sessionIds ? [...new Set(options.sessionIds)] : [];
+  }
   else if (scope === "recorded-project") {
     if (options.recordedProjectPath !== undefined && (typeof options.recordedProjectPath !== "string" || !options.recordedProjectPath)) throw new ExportError("INVALID_PROJECT_SELECTION", "A recorded project path must be a nonempty string");
     if (options.recordedProjectPath && !recordedPathIdentity(options.recordedProjectPath)) throw new ExportError("INVALID_PROJECT_SELECTION", "A recorded project path must be absolute");
@@ -288,6 +300,7 @@ function argsFromExportOptions(options) {
     next["recorded-project"] = options.recordedProjectPath || "";
   } else next.project = options.workspacePath || options.projectFilter || "";
   if (options.recordedProjectPath !== undefined && scope !== "recorded-project") throw new ExportError("INVALID_PROJECT_SELECTION", "recordedProjectPath requires recorded-project scope");
+  if (options.sessionIds !== undefined && scope !== "sessions") throw new ExportError("INVALID_SESSION_SELECTION", "sessionIds requires sessions scope");
   if (options.historyProjects !== undefined) {
     if (!Array.isArray(options.historyProjects) || options.historyProjects.some(cwd => !historyProjectIdentity(cwd))) throw new ExportError("INVALID_PROJECT_SELECTION", "History projects must be absolute recorded paths");
     next["history-project"] = [...options.historyProjects];
@@ -321,7 +334,8 @@ function createExportContext(args = {}, cwd = process.cwd(), runtimeOptions = {}
   const outputDir = path.resolve(args.out || path.join(defaultOutputBase, `${outputPrefix}-${stampForName(new Date())}`));
   const recordedProjectSelection = Object.hasOwn(args, "recorded-project");
   const projectFilter = recordedProjectSelection ? args["recorded-project"] : args.project || "";
-  const exportAll = Boolean(args.all || (!projectFilter && !recordedProjectSelection));
+  const sessionSelection = Object.hasOwn(args, "session");
+  const exportAll = Boolean(args.all || (!projectFilter && !recordedProjectSelection && !sessionSelection));
   const exportProfile = resolveExportProfile(args.profile, Boolean(args["no-raw"]));
   const documentFormats = resolveDocumentFormats(args.format);
   const exportFormats = Object.freeze({ ...EXPORT_PROFILES[exportProfile], docx: documentFormats.includes("docx"), pdf: documentFormats.includes("pdf"), ...ADDITIONAL_EXPORT_FORMATS });
@@ -342,6 +356,9 @@ function createExportContext(args = {}, cwd = process.cwd(), runtimeOptions = {}
     projectFilter,
     exportAll,
     recordedProjectSelection,
+    sessionSelection,
+    sessionIds: Object.freeze([...(args.session || [])]),
+    onSelectSessions: runtimeOptions.onSelectSessions,
     exactProjectMatch: recordedProjectSelection || runtimeOptions.exactWorkspacePath === true,
     exactWorkspacePath: runtimeOptions.exactWorkspacePath === true,
     onSelectRecordedProject: runtimeOptions.onSelectRecordedProject,
@@ -499,8 +516,8 @@ async function runCommandInternal(context, { print, profiler, runState }) {
     return null;
   }
 
-  if (!args.all && !projectFilter && !context.recordedProjectSelection && !listOnly && !listSessionsOnly && !diagnoseOnly) {
-    throw new ExportError("NO_SELECTION", "Choose --all or --project <name-or-path>.");
+  if (!args.all && !projectFilter && !context.recordedProjectSelection && !context.sessionSelection && !listOnly && !listSessionsOnly && !diagnoseOnly) {
+    throw new ExportError("NO_SELECTION", "Choose --all, --project <name-or-path> or --session <id>.");
   }
 
   if (!listOnly && !listSessionsOnly && !diagnoseOnly && !allowOutputInToolDir && isPathInside(outputDir, toolRoot)) {
@@ -627,12 +644,14 @@ async function runCommandInternal(context, { print, profiler, runState }) {
 
   const historyRegistry = await createHistoryRegistry(physicalInventory.registryEntries, context.abortSignal);
 
-  let exactSelection = !exportAll && context.exactProjectMatch;
-  let selected = metas.filter((meta) => exportAll || (projectFilter && (exactSelection
-    ? sameRecordedPathIdentity(meta.cwd, projectFilter)
-    : matchesProject(meta.cwd, projectFilter))));
+  let exactSelection = !exportAll && (context.exactProjectMatch || context.sessionSelection);
+  let selected = context.sessionSelection
+    ? await selectRecordedSessions(metas, physicalInventory.registryEntries, titleIndex, context)
+    : metas.filter((meta) => exportAll || (projectFilter && (exactSelection
+      ? sameRecordedPathIdentity(meta.cwd, projectFilter)
+      : matchesProject(meta.cwd, projectFilter))));
   const requestedSelection = context.recordedProjectSelection && !projectFilter;
-  if ((requestedSelection || !selected.length) && typeof context.onSelectRecordedProject === "function") {
+  if (!context.sessionSelection && (requestedSelection || !selected.length) && typeof context.onSelectRecordedProject === "function") {
     const projects = recordedProjectInventory(metas, physicalInventory.registryEntries);
     const chosen = await context.onSelectRecordedProject(Object.freeze({ projects, reason: requestedSelection ? "requested" : "no-match" }));
     if (chosen === null || chosen === undefined) throw new ExportError("EXPORT_CANCELLED", "Recorded-project selection was cancelled");
@@ -966,9 +985,74 @@ function partitionRolloutSources(files) {
   return { exportableFiles, shadowedFiles };
 }
 
-async function summarizeRecordedSources(entries, abortSignal) {
+async function summarizeRecordedSources(entries, abortSignal, titleIndex = null) {
   const inventory = await analyzePhysicalSourceInventory(entries, abortSignal);
-  return Object.freeze({ projects: recordedProjectInventory(inventory.metas, inventory.registryEntries), sessionCount: inventory.metas.length });
+  return Object.freeze({
+    projects: recordedProjectInventory(inventory.metas, inventory.registryEntries),
+    sessions: recordedSessionInventory(inventory.metas, inventory.registryEntries, titleIndex),
+    sessionCount: inventory.metas.length,
+  });
+}
+
+function recordedSessionId(meta) {
+  return meta.id || meta.session_id || "";
+}
+
+function isValidSessionIdArgument(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+// One entry per session ID, newest first. Sources that share an ID stay one entry.
+function recordedSessionInventory(metas, entries = metas, titleIndex = null) {
+  const dependencies = indexSourceDependencies(entries);
+  const groups = new Map();
+  for (const meta of metas) {
+    const sessionId = recordedSessionId(meta);
+    if (!sessionId) continue;
+    if (!groups.has(sessionId)) groups.set(sessionId, []);
+    groups.get(sessionId).push(meta);
+  }
+  const instant = value => (typeof value === "string" ? Date.parse(value) : NaN);
+  return Object.freeze([...groups].map(([sessionId, group]) => {
+    const started = group.map(meta => instant(meta.timestamp)).filter(Number.isFinite);
+    const updated = group.map(meta => instant(meta.recordedLastSessionAt || meta.timestamp)).filter(Number.isFinite);
+    const indexedTitle = titleIndex?.get(sessionId)?.threadName;
+    return Object.freeze({
+      sourceFingerprint: inventoryFingerprint(dependencies(group)),
+      sessionId,
+      title: typeof indexedTitle === "string" ? indexedTitle : "",
+      cwd: group.find(meta => typeof meta.cwd === "string" && meta.cwd)?.cwd || "",
+      storage: group.every(meta => meta.storage === "archived") ? "archived" : "active",
+      sourceCount: group.length,
+      sourceBytes: group.reduce((sum, meta) => sum + (Number.isSafeInteger(meta.fileSize) && meta.fileSize > 0 ? meta.fileSize : 0), 0),
+      startedAt: started.length ? new Date(Math.min(...started)).toISOString() : "",
+      lastSessionAt: updated.length ? new Date(Math.max(...updated)).toISOString() : "",
+    });
+  }).sort((left, right) => right.startedAt.localeCompare(left.startedAt) || left.sessionId.localeCompare(right.sessionId)));
+}
+
+async function selectRecordedSessions(metas, entries, titleIndex, context) {
+  let requested = context.sessionIds;
+  if (!requested.length) {
+    if (typeof context.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires session IDs or a selection callback");
+    const sessions = recordedSessionInventory(metas, entries, titleIndex);
+    const chosen = await context.onSelectSessions(Object.freeze({ sessions }));
+    throwIfExportAborted(context.abortSignal);
+    if (chosen === null || chosen === undefined) throw new ExportError("EXPORT_CANCELLED", "Session selection was cancelled");
+    if (!Array.isArray(chosen) || !chosen.length || chosen.some(id => typeof id !== "string" || !sessions.some(session => session.sessionId === id))) {
+      throw new ExportError("INVALID_SESSION_SELECTION", "Selected session was not in the recorded inventory");
+    }
+    requested = chosen;
+  }
+  const wanted = new Set(requested);
+  const selected = metas.filter(meta => wanted.has(recordedSessionId(meta)));
+  const found = new Set(selected.map(recordedSessionId));
+  const missing = [...wanted].filter(id => !found.has(id));
+  if (missing.length) {
+    const more = missing.length > 1 ? ` and ${missing.length - 1} more` : "";
+    throw new ExportError("NO_SESSION_MATCH", `No local session was found with ID ${JSON.stringify(missing[0])}${more}.`);
+  }
+  return selected;
 }
 
 function indexSourceDependencies(entries) {
@@ -1065,7 +1149,7 @@ function observeRecordedTimestamp(meta, value) {
 function parseArgs(argv) {
   const parsed = {};
   const flagArgs = new Set(["all", "include-tools", "no-raw", "no-redact-markdown", "no-archived", "list", "list-sessions", "diagnose", "help", "version", "readable-paths", "allow-output-in-tool-dir"]);
-  const valueArgs = new Set(["project", "recorded-project", "history-project", "out", "codex-home", "sessions-dir", "archived-dir", "session-index", "performance-profile", "profile", "format", "report-format"]);
+  const valueArgs = new Set(["project", "recorded-project", "history-project", "session", "out", "codex-home", "sessions-dir", "archived-dir", "session-index", "performance-profile", "profile", "format", "report-format"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "-h") {
@@ -1086,13 +1170,16 @@ function parseArgs(argv) {
       if (name === "history-project") {
         if (!historyProjectIdentity(value)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "--history-project requires an absolute recorded path.");
         (parsed[name] ||= []).push(value);
+      } else if (name === "session") {
+        if (!isValidSessionIdArgument(value)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "--session requires a session ID from --list-sessions.");
+        if (!(parsed[name] ||= []).includes(value)) parsed[name].push(value);
       } else parsed[name] = value;
       i += 1;
     } else {
       throw cliUsageError("CLI_UNKNOWN_OPTION", `Unknown option: --${name}`);
     }
   }
-  if ([parsed.all, parsed.project, parsed["recorded-project"]].filter(Boolean).length > 1) throw cliUsageError("CLI_SELECTION_CONFLICT", "Use only one of --all, --project or --recorded-project.");
+  if ([parsed.all, parsed.project, parsed["recorded-project"], parsed.session].filter(Boolean).length > 1) throw cliUsageError("CLI_SELECTION_CONFLICT", "Use only one of --all, --project, --recorded-project or --session.");
   if (parsed.profile && !Object.hasOwn(EXPORT_PROFILES, parsed.profile)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported export profile: ${parsed.profile}`);
   if (parsed["report-format"] && !["text", "json"].includes(parsed["report-format"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported report format: ${parsed["report-format"]}`);
   if (parsed["recorded-project"] && !recordedPathIdentity(parsed["recorded-project"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "Argument --recorded-project requires an absolute recorded path.");
@@ -4373,6 +4460,7 @@ Usage:
   node ./bin/export-codex-project-chats.mjs --list-sessions
   node ./bin/export-codex-project-chats.mjs --diagnose
   node ./bin/export-codex-project-chats.mjs --recorded-project <absolute-recorded-cwd> --out <dir>
+  node ./bin/export-codex-project-chats.mjs --session <session-id> --out <dir>
   node ./bin/export-codex-project-chats.mjs --project <legacy-name-or-path-search> --out <dir>
   node ./bin/export-codex-project-chats.mjs --all
 
@@ -4380,6 +4468,7 @@ Options:
   --project <name-or-path>    Legacy fuzzy name/path search. It is not moved-project recovery.
   --history-project <cwd>     Permit referenced history from this additional recorded project (repeatable).
   --recorded-project <cwd>    Match one absolute recorded cwd by exact lexical path identity.
+  --session <id>              Export one session by its exact ID from --list-sessions (repeatable).
   --all                       Export all detected local Codex sessions.
   --list                      List recorded path identities, stored variants, counts, bytes and date range.
   --list-sessions             List every detected session with storage, title, project, date and ID.
@@ -4575,6 +4664,7 @@ export {
   partitionRolloutSources,
   preflightRetryBase,
   summarizeRecordedSources,
+  recordedSessionInventory,
   readSessionRoutingMeta,
   readTopLevelJsonEventType,
   recordedPathIdentity,

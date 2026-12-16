@@ -588,3 +588,57 @@ test("title index bounds physical bytes and retained fields across line endings 
   await assert.rejects(load(row("A", {})), { code: "SESSION_INDEX_INVALID_FIELD" });
   await assert.rejects(load(" ".repeat(65536 * 2 + 1), { ...limits, lineBytes: 65536 * 2 }), tooLarge);
 });
+
+test("single-session export selects exact session IDs from the CLI, the API and a picker callback", async () => {
+  const { temp, codexHome } = await fixture();
+  try {
+    await fs.writeFile(path.join(codexHome, "session_index.jsonl"), JSON.stringify({ id: "synthetic-2", thread_name: "Child folder chat", updated_at: "2026-08-03T10:00:00Z" }) + "\n");
+    const direct = await exportArchive({ codexHome, outputDirectory: path.join(temp, "direct"), scope: "sessions", sessionIds: ["synthetic-1"] });
+    assert.equal(direct.exportedSessionCount, 1);
+    assert.equal(JSON.parse(await fs.readFile(direct.manifestPath, "utf8")).sessions.length, 1);
+
+    let calls = 0;
+    const picked = await exportArchive({ codexHome, outputDirectory: path.join(temp, "picked"), scope: "sessions",
+      onSelectSessions: ({ sessions }) => {
+        calls += 1;
+        assert.ok(Object.isFrozen(sessions) && sessions.every(Object.isFrozen));
+        assert.deepEqual(sessions.map(session => session.sessionId).sort(), ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3"]);
+        const child = sessions.find(session => session.sessionId === "synthetic-2");
+        assert.equal(child.title, "Child folder chat");
+        assert.equal(child.cwd, childPath);
+        assert.equal(child.sourceFingerprint.length, 64);
+        assert.equal(child.startedAt, "2026-08-01T10:00:00.000Z");
+        return ["synthetic-2"];
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(picked.exportedSessionCount, 1);
+    const manifest = JSON.parse(await fs.readFile(picked.manifestPath, "utf8"));
+    assert.ok(manifest.sessions.every(s => s.cwd === childPath || s.project === childPath));
+
+    const outputDirectory = path.join(temp, "cli");
+    await execute(process.execPath, [path.resolve("bin/export-codex-project-chats.mjs"), "--codex-home", codexHome, "--out", outputDirectory, "--session", "synthetic-1", "--session", "synthetic-3", "--session", "synthetic-1"]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(outputDirectory, "manifest.json"), "utf8")).sessions.length, 2);
+    for (const args of [["--session"], ["--all", "--session", "synthetic-1"], ["--recorded-project", oldPath, "--session", "synthetic-1"], ["--session", " synthetic-1"]]) {
+      await assert.rejects(() => execute(process.execPath, [path.resolve("bin/export-codex-project-chats.mjs"), ...args]), e => e.code === 2);
+    }
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+test("single-session selection fails closed on cancellation, unknown IDs and invalid choices", async () => {
+  const { temp, codexHome } = await fixture();
+  try {
+    const cases = [[null, "EXPORT_CANCELLED"], [undefined, "EXPORT_CANCELLED"], [[], "INVALID_SESSION_SELECTION"], ["synthetic-1", "INVALID_SESSION_SELECTION"], [["synthetic-missing"], "INVALID_SESSION_SELECTION"], [[{}], "INVALID_SESSION_SELECTION"]];
+    for (const [i, [choice, code]] of cases.entries()) {
+      const outputDirectory = path.join(temp, `choice-${i}`);
+      await assert.rejects(() => exportArchive({ codexHome, outputDirectory, scope: "sessions", onSelectSessions: () => choice }), e => e.code === code);
+      assert.deepEqual(await fs.readdir(outputDirectory), [], "no export or temporary files before a valid selection");
+    }
+    const missing = path.join(temp, "missing");
+    await assert.rejects(() => exportArchive({ codexHome, outputDirectory: missing, scope: "sessions", sessionIds: ["synthetic-1", "synthetic-missing"] }), e => e.code === "NO_SESSION_MATCH" && e.message.includes("synthetic-missing"));
+    assert.deepEqual(await fs.readdir(missing), []);
+    await assert.rejects(() => exportArchive({ scope: "sessions" }), e => e.code === "INVALID_SESSION_SELECTION");
+    await assert.rejects(() => exportArchive({ scope: "sessions", sessionIds: [] }), e => e.code === "INVALID_SESSION_SELECTION");
+    await assert.rejects(() => exportArchive({ scope: "all", sessionIds: ["synthetic-1"] }), e => e.code === "INVALID_SESSION_SELECTION");
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});

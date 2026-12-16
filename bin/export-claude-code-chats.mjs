@@ -4,17 +4,17 @@ import { PRODUCT_NAME } from "../lib/product-name.mjs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { exportClaudeCodeArchive, listClaudeCodeProjects } from "../lib/claude-code-export.mjs";
+import { exportClaudeCodeArchive, isValidClaudeSessionId, listClaudeCodeProjects, listRoutableClaudeSessions } from "../lib/claude-code-export.mjs";
 
 import { displayField, isUnpairedSurrogate, unicodeEscape } from "../lib/claude-display.mjs";
 
 export { displayField };
 
-const VALUE_OPTIONS = new Set(["claude-home", "out", "project", "profile", "format"]);
-const FLAG_OPTIONS = new Set(["all", "include-tools", "no-redact-markdown", "list", "json", "help"]);
+const VALUE_OPTIONS = new Set(["claude-home", "out", "project", "session", "profile", "format"]);
+const FLAG_OPTIONS = new Set(["all", "include-tools", "no-redact-markdown", "list", "list-sessions", "json", "help"]);
 
 export function parseClaudeCodeArgs(argv) {
-  const args = { format: [] };
+  const args = { format: [], session: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) throw usageError(`Unexpected argument: ${token}`);
@@ -25,9 +25,12 @@ export function parseClaudeCodeArgs(argv) {
     if (value === undefined || value.startsWith("--")) throw usageError(`Missing value for ${token}`);
     index += 1;
     if (name === "format") args.format.push(...value.split(","));
-    else args[name] = value;
+    else if (name === "session") {
+      if (!isValidClaudeSessionId(value)) throw usageError("--session needs a session ID as --list-sessions prints it.");
+      if (!args.session.includes(value)) args.session.push(value);
+    } else args[name] = value;
   }
-  if (args.all && args.project) throw usageError("Choose either --all or --project, not both.");
+  if ([args.all, args.project, args.session.length].filter(Boolean).length > 1) throw usageError("Choose only one of --all, --project or --session.");
   return args;
 }
 
@@ -49,6 +52,11 @@ export function formatProjectLine(project) {
     ? displayField(project.cwd, (char, index) => index === 0 && char === "(")
     : `(unknown) ${project.projectStorageDirs.map((name) => displayField(name, (char) => char === ",")).join(", ")}`;
   return `${project.sessions}\t${displayField(project.latestTimestamp)}\t${where}`;
+}
+
+// One session per line: ID, last change, working directory and title.
+export function formatSessionLine(session) {
+  return [session.sessionId, session.updatedAt, session.cwd || "(unknown)", session.title || "(untitled)"].map(value => displayField(value)).join("\t");
 }
 
 // A --project value crosses the process boundary as an argument. On the way,
@@ -78,12 +86,15 @@ Usage:
   node bin/export-claude-code-chats.mjs --list [--claude-home <dir>]
   node bin/export-claude-code-chats.mjs --all --out <dir> [options]
   node bin/export-claude-code-chats.mjs --project <recorded working directory> --out <dir> [options]
+  node bin/export-claude-code-chats.mjs --list-sessions [--claude-home <dir>]
+  node bin/export-claude-code-chats.mjs --session <session ID> --out <dir> [options]
 
 Options:
   --claude-home <dir>     Claude Code home. Default: CLAUDE_CONFIG_DIR or ~/.claude
   --out <dir>             Output folder (required for exports)
   --profile <name>        complete (default, includes Raw JSONL) or readable
   --format <docx|pdf>     Add Word and/or PDF reading views; repeat or comma-separate
+  --session <id>          Export one session by its ID from --list-sessions; repeat for more
   --include-tools         Show tool calls and tool results in reading views
   --no-redact-markdown    Do not mask token-shaped secrets in reading views
   --json                  Print one JSON result object
@@ -110,14 +121,21 @@ export async function runClaudeCodeCli(argv) {
     }
     return result;
   }
-  if (!args.all && !args.project) throw usageError("Choose --all, --project <recorded working directory> or --list.");
+  if (args["list-sessions"]) {
+    const sessions = (await listRoutableClaudeSessions({ claudeHome: args["claude-home"] })).map(({ binding: _binding, ...session }) => session);
+    if (args.json) console.log(terminalJson({ sessions }));
+    else for (const session of sessions) console.log(formatSessionLine(session));
+    return { sessions };
+  }
+  if (!args.all && !args.project && !args.session.length) throw usageError("Choose --all, --project <recorded working directory>, --session <id> or --list.");
   if (!args.out) throw usageError("Choose an output folder with --out <folder>.");
   if (args.project) assertExactProjectArgument(args.project);
   const result = await exportClaudeCodeArchive({
     claudeHome: args["claude-home"],
     outputDirectory: args.out,
-    scope: args.all ? "all" : "project",
+    scope: args.all ? "all" : (args.session.length ? "sessions" : "project"),
     project: args.project,
+    sessionIds: args.session.length ? args.session : undefined,
     exportProfile: args.profile || "complete",
     documentFormats: args.format,
     includeTools: Boolean(args["include-tools"]),
