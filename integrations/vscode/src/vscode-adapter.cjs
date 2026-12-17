@@ -551,6 +551,10 @@ function createExtensionAdapter(vscode, injected = {}) {
     });
   }
 
+  // One open rating prompt per window. Rate and Don't Ask Again end the hint
+  // for this window at once, even when saving that decision fails.
+  const ratingHint = { open: false, doneHere: false };
+
   function readRatingHintState(context) {
     const stored = context.globalState.get(STATE_RATING_HINT);
     const count = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
@@ -562,9 +566,11 @@ function createExtensionAdapter(vscode, injected = {}) {
     };
   }
 
-  // Best effort: a failing state update must never affect a completed export.
+  // Best effort: a failing state update shows no hint and never affects the
+  // completed export or the stored last successful export.
   async function recordExportForRatingHint(context) {
     try {
+      if (ratingHint.doneHere) return false;
       const state = readRatingHintState(context);
       if (state.done) return false;
       const next = { ...state, completedExports: state.completedExports + 1 };
@@ -575,27 +581,54 @@ function createExtensionAdapter(vscode, injected = {}) {
     }
   }
 
-  async function showRatingHint(context) {
+  async function saveRatingHint(context, change) {
     try {
-      const state = readRatingHintState(context);
-      if (state.done || state.completedExports < state.nextPromptAt) return;
-      const prompts = state.prompts + 1;
-      // Record the prompt before showing it, so an unanswered notification
-      // waits for further exports instead of returning on the next one.
-      await context.globalState.update(STATE_RATING_HINT, {
-        ...state,
-        prompts,
-        nextPromptAt: state.completedExports + RATING_HINT.repeatAfterExports,
-        done: prompts >= RATING_HINT.maxPrompts,
-      });
-      const { rate, later, never } = RATING_HINT.actions;
-      const action = await vscode.window.showInformationMessage(RATING_HINT.message, rate, later, never);
-      if (action === rate || action === never) {
-        await context.globalState.update(STATE_RATING_HINT, { ...readRatingHintState(context), done: true });
-      }
-      if (action === rate) await vscode.env.openExternal(vscode.Uri.parse(RATING_HINT.reviewUrl));
+      await context.globalState.update(STATE_RATING_HINT, change(readRatingHintState(context)));
     } catch {
-      // The hint is optional and must stay silent on any failure.
+      // The decision still applies to this window.
+    }
+  }
+
+  async function showRatingHint(context) {
+    if (ratingHint.open || ratingHint.doneHere) return;
+    ratingHint.open = true;
+    try {
+      const { rate, later, never } = RATING_HINT.actions;
+      let action;
+      try {
+        const state = readRatingHintState(context);
+        if (state.done || state.completedExports < state.nextPromptAt) return;
+        const prompts = state.prompts + 1;
+        // Record the prompt before showing it, so a window closed while the
+        // notification is open still counts it toward the maximum.
+        await context.globalState.update(STATE_RATING_HINT, {
+          ...state,
+          prompts,
+          nextPromptAt: state.completedExports + RATING_HINT.repeatAfterExports,
+          done: prompts >= RATING_HINT.maxPrompts,
+        });
+        action = await vscode.window.showInformationMessage(RATING_HINT.message, rate, later, never);
+      } catch {
+        return;
+      }
+      // Exports may have completed while the notification was open: keep
+      // their count and change only what the answer decides.
+      if (action === rate || action === never) {
+        ratingHint.doneHere = true;
+        await saveRatingHint(context, current => ({ ...current, done: true }));
+      } else {
+        // Later, or closed: ask again after ten more successful exports.
+        await saveRatingHint(context, current => ({ ...current, nextPromptAt: current.completedExports + RATING_HINT.repeatAfterExports }));
+      }
+      if (action === rate) {
+        try {
+          await vscode.env.openExternal(vscode.Uri.parse(RATING_HINT.reviewUrl));
+        } catch {
+          // Opening the browser is the user's own follow-up; nothing to retry.
+        }
+      }
+    } finally {
+      ratingHint.open = false;
     }
   }
 

@@ -2873,35 +2873,90 @@ for (const allow of [false, true]) {
 }
 
 // Rating hint: local counter only, first after the third completed export,
-// shown after the success notification settled, at most three times.
+// shown after the success notification settled, at most three times, one at a time.
+const EXPECTED_REVIEW_URL = "https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode&ssr=false#review-details";
+assert.equal(RATING_HINT.reviewUrl, EXPECTED_REVIEW_URL);
+
 async function settleNotifications() {
-  for (let round = 0; round < 5; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  for (let round = 0; round < 8; round += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function createRatingHarness({ answers = [], failRatingState = false } = {}) {
-  const fake = createFakeVscode({ config: { outputDirectory }, infoMessageHandler: (message) => message === RATING_HINT.message ? answers.shift() : undefined });
-  const context = createContext(temp);
-  if (failRatingState) {
-    const update = context.globalState.update;
-    context.globalState.update = async (key, value) => {
-      if (key === STATE_RATING_HINT) throw new Error("Synthetic rating state failure");
-      return update(key, value);
+function ratingPhase(value, previous) {
+  if (value.completedExports !== previous.completedExports) return "count";
+  if (value.prompts !== previous.prompts) return "schedule";
+  return "answer";
+}
+
+// source: "codex" uses the Export All Sessions command, "claude-code" the
+// export menu with All Sessions. answers holds values or functions returning
+// a promise, so a test can answer late.
+async function createRatingHarness({ source = "codex", answers = [], failRatingPhase = () => false, failRatingRead = false, failOpenExternal = false } = {}) {
+  const fake = createFakeVscode({
+    config: { outputDirectory, claudeHome: path.join(temp, "rating-claude-home") },
+    quickPickSelector: items => items.find(item => item.scope === "all") || items.find(item => item.source === source) || items[0],
+    infoMessageHandler: (message) => {
+      if (message !== RATING_HINT.message) return undefined;
+      const answer = answers.shift();
+      return typeof answer === "function" ? answer() : answer;
+    },
+  });
+  if (failOpenExternal) {
+    const open = fake.vscode.env.openExternal;
+    fake.vscode.env.openExternal = async (uri) => {
+      await open(uri);
+      throw new Error("Synthetic browser failure");
     };
   }
-  const adapter = createExtensionAdapter(fake.vscode, { loadExporter: async () => exporter });
+  const context = createContext(temp);
+  const { update, get } = context.globalState;
+  context.globalState.update = async (key, value) => {
+    if (key === STATE_RATING_HINT) {
+      const previous = get.call(context.globalState, key) || { completedExports: 0, prompts: 0 };
+      if (failRatingPhase(ratingPhase(value, previous), value)) throw new Error("Synthetic rating state failure");
+    }
+    return update.call(context.globalState, key, value);
+  };
+  if (failRatingRead) {
+    context.globalState.get = (key, ...rest) => {
+      if (key === STATE_RATING_HINT) throw new Error("Synthetic rating read failure");
+      return get.call(context.globalState, key, ...rest);
+    };
+  }
+  let mode = "ok";
+  const run = async (options) => {
+    if (mode === "fail") throw new Error("Synthetic export failure");
+    if (mode === "cancel") throw Object.assign(new Error("Synthetic cancellation"), { code: "EXPORT_CANCELLED" });
+    return exporter.exportArchive({ ...options, scope: "all" });
+  };
+  const runtime = source === "codex" ? { ...exporter, exportArchive: run } : { ...(await import("../../../lib/claude-code-export.mjs")), exportClaudeCodeArchive: run };
+  const adapter = createExtensionAdapter(fake.vscode, { loadExporter: async () => runtime });
   await adapter.activate(context);
-  const exportOnce = async () => {
-    await fake.registered.get(COMMANDS.exportAllSessions)();
+  const command = source === "codex" ? COMMANDS.exportAllSessions : COMMANDS.exportMenu;
+  const exportOnce = async (nextMode = "ok") => {
+    mode = nextMode;
+    const before = successes().length;
+    await fake.registered.get(command)().catch(() => undefined);
     await settleNotifications();
+    assert.equal(successes().length, before + (nextMode === "ok" ? 1 : 0), `${source}: export outcome ${nextMode}`);
+  };
+  const exportTimes = async (count) => {
+    for (let index = 0; index < count; index += 1) await exportOnce();
   };
   const prompts = () => fake.messages.filter((message) => message.message === RATING_HINT.message);
-  return { fake, context, exportOnce, prompts };
+  const successes = () => fake.messages.filter((message) => message.message.startsWith("Exported "));
+  const stored = () => get.call(context.globalState, STATE_RATING_HINT);
+  return { fake, context, exportOnce, exportTimes, prompts, successes, stored };
+}
+
+function deferredAnswer() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { answer: () => promise, resolve };
 }
 
 {
-  const { fake, context, exportOnce, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.later, RATING_HINT.actions.rate] });
-  await exportOnce();
-  await exportOnce();
+  const { fake, context, exportOnce, exportTimes, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.later, RATING_HINT.actions.rate] });
+  await exportTimes(2);
   assert.equal(prompts().length, 0, "no rating hint before the third completed export");
   await exportOnce();
   assert.equal(prompts().length, 1, "the rating hint appears after the third completed export");
@@ -2909,35 +2964,114 @@ async function createRatingHarness({ answers = [], failRatingState = false } = {
   const successIndexes = fake.messages.flatMap((message, index) => message.message.startsWith("Exported ") ? [index] : []);
   assert.ok(fake.messages.indexOf(prompts()[0]) > successIndexes[2], "the rating hint follows the third success notification");
   assert.equal(fake.opened.length, 0, "Later opens nothing");
-  for (let count = 0; count < RATING_HINT.repeatAfterExports - 1; count += 1) await exportOnce();
+  await exportTimes(RATING_HINT.repeatAfterExports - 1);
   assert.equal(prompts().length, 1, "Later waits for further exports");
   await exportOnce();
-  assert.equal(prompts().length, 2, "Later asks again after more completed exports");
-  assert.deepEqual(fake.opened, [RATING_HINT.reviewUrl], "Rate opens only the Marketplace review page");
-  for (let count = 0; count < 25; count += 1) await exportOnce();
+  assert.equal(prompts().length, 2, "Later asks again after ten more completed exports");
+  assert.deepEqual(fake.opened, [EXPECTED_REVIEW_URL], "Rate opens only the Marketplace review page");
+  await exportTimes(25);
   assert.equal(prompts().length, 2, "after Rate the hint never returns");
   assert.equal(context.globalState.get(STATE_RATING_HINT).done, true);
 }
 
 {
-  const { fake, exportOnce, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.never] });
-  for (let count = 0; count < 30; count += 1) await exportOnce();
+  const { fake, exportTimes, prompts } = await createRatingHarness({ answers: [RATING_HINT.actions.never] });
+  await exportTimes(30);
   assert.equal(prompts().length, 1, "Don't Ask Again ends the hint after one prompt");
   assert.equal(fake.opened.length, 0);
 }
 
 {
-  const { exportOnce, prompts } = await createRatingHarness();
-  for (let count = 0; count < 60; count += 1) await exportOnce();
+  // Closing with X resolves without an action and counts as Later.
+  const { exportTimes, prompts, stored } = await createRatingHarness();
+  await exportTimes(60);
   assert.equal(prompts().length, RATING_HINT.maxPrompts, "unanswered hints stop after the maximum number of prompts");
+  assert.equal(stored().done, true);
 }
 
-{
-  const { context, exportOnce, prompts, fake } = await createRatingHarness({ failRatingState: true });
-  for (let count = 0; count < 4; count += 1) await exportOnce();
-  assert.equal(prompts().length, 0, "a failing rating state stays silent");
-  assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory, "a failing rating state must not affect the completed export");
-  assert.equal(fake.messages.filter((message) => message.message.startsWith("Exported ")).length, 4);
+for (const source of ["codex", "claude-code"]) {
+  {
+    // One open hint across ten more successes; a late answer keeps their count.
+    const first = deferredAnswer();
+    const second = deferredAnswer();
+    const { fake, context, exportOnce, exportTimes, prompts, successes, stored } = await createRatingHarness({ source, answers: [first.answer, second.answer] });
+    await exportTimes(3);
+    assert.equal(prompts().length, 1, `${source}: first hint is open`);
+    await exportTimes(RATING_HINT.repeatAfterExports);
+    assert.equal(prompts().length, 1, `${source}: an open hint is never shown twice`);
+    assert.equal(successes().length, 13, `${source}: an open hint does not block further exports`);
+    assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory);
+    first.resolve(RATING_HINT.actions.later);
+    await settleNotifications();
+    assert.deepEqual(stored(), { completedExports: 13, nextPromptAt: 23, prompts: 1, done: false }, `${source}: the late answer keeps the counter`);
+    await exportTimes(RATING_HINT.repeatAfterExports - 1);
+    assert.equal(prompts().length, 1, `${source}: Later counts ten exports from the answer`);
+    await exportOnce();
+    assert.equal(prompts().length, 2);
+    await exportTimes(2);
+    second.resolve(RATING_HINT.actions.rate);
+    await settleNotifications();
+    assert.deepEqual(fake.opened, [EXPECTED_REVIEW_URL], `${source}: a late Rate opens the page exactly once`);
+    assert.equal(stored().done, true);
+    assert.equal(stored().completedExports, 25);
+    await exportTimes(15);
+    assert.equal(prompts().length, 2, `${source}: no hint after Rate`);
+  }
+
+  {
+    // Only successful exports count.
+    const { exportOnce, prompts, successes } = await createRatingHarness({ source });
+    await exportOnce();
+    for (const mode of ["fail", "cancel", "fail", "cancel"]) await exportOnce(mode);
+    await exportOnce();
+    assert.equal(prompts().length, 0, `${source}: failed and cancelled exports do not count`);
+    await exportOnce();
+    assert.equal(successes().length, 3);
+    assert.equal(prompts().length, 1, `${source}: the third successful export brings the hint`);
+  }
+
+  for (const phase of ["count", "schedule"]) {
+    // A failing count or schedule shows no hint and leaves the export intact.
+    let failing = true;
+    const { context, exportTimes, prompts, successes, stored } = await createRatingHarness({ source, failRatingPhase: (current) => failing && current === phase });
+    await exportTimes(4);
+    assert.equal(prompts().length, 0, `${source}: failing ${phase} stays silent`);
+    assert.equal(successes().length, 4);
+    assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory, `${source}: failing ${phase} keeps the last success`);
+    failing = false;
+    // Uncounted exports stay uncounted; a failed schedule leaves the count due.
+    await exportTimes(phase === "count" ? RATING_HINT.firstAfterExports : 1);
+    assert.equal(prompts().length, 1, `${source}: the hint works again once ${phase} succeeds`);
+    assert.equal(stored().prompts, 1);
+  }
+
+  for (const action of [RATING_HINT.actions.rate, RATING_HINT.actions.never]) {
+    // A failing save of the answer still ends the hint in this window; Rate still opens once.
+    const { fake, exportTimes, prompts, stored } = await createRatingHarness({ source, answers: [action], failRatingPhase: (current) => current === "answer" });
+    await exportTimes(3);
+    assert.equal(prompts().length, 1);
+    assert.equal(stored().done, false, `${source}: the answer could not be saved`);
+    assert.deepEqual(fake.opened, action === RATING_HINT.actions.rate ? [EXPECTED_REVIEW_URL] : [], `${source}: ${action} opens the page only for Rate, exactly once`);
+    await exportTimes(30);
+    assert.equal(prompts().length, 1, `${source}: ${action} ends the hint for this window even when saving failed`);
+  }
+
+  {
+    const { context, exportTimes, prompts, successes } = await createRatingHarness({ source, failRatingRead: true });
+    await exportTimes(4);
+    assert.equal(prompts().length, 0, `${source}: an unreadable rating state stays silent`);
+    assert.equal(successes().length, 4);
+    assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory);
+  }
+
+  {
+    const { fake, exportTimes, prompts, stored } = await createRatingHarness({ source, answers: [RATING_HINT.actions.rate], failOpenExternal: true });
+    await exportTimes(3);
+    assert.deepEqual(fake.opened, [EXPECTED_REVIEW_URL], `${source}: a failing browser is not retried`);
+    assert.equal(stored().done, true);
+    await exportTimes(15);
+    assert.equal(prompts().length, 1);
+  }
 }
 
 const after = await fsp.readFile(sourceFile, "utf8");
