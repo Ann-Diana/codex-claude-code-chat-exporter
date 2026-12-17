@@ -221,11 +221,15 @@ function formatErrorWithHints(error) {
     lines.push("  node ./bin/export-codex-project-chats.mjs --list-sessions");
     lines.push("  node ./bin/export-codex-project-chats.mjs --diagnose");
     lines.push("");
+  } else if (error?.code === "AMBIGUOUS_SESSION_ID") {
+    lines.push("The same session ID was recorded for several projects. Choose the project instead:");
+    lines.push("  node ./bin/export-codex-project-chats.mjs --list");
+    lines.push("");
   } else if (error?.code === "NO_SESSION_MATCH") {
     lines.push("Try this:");
     lines.push("  node ./bin/export-codex-project-chats.mjs --list-sessions");
     lines.push("");
-    lines.push("Copy the session ID exactly as listed. Archived sessions are included unless --no-archived is used.");
+    lines.push("Copy the ID column exactly as listed. Sessions marked as not selectable have no stable ID. Archived sessions are included unless --no-archived is used.");
     lines.push("");
   } else if (error?.code === "NO_PROJECT_MATCH") {
     lines.push("Try this:");
@@ -289,9 +293,12 @@ function argsFromExportOptions(options) {
   if (!["all", "project", "recorded-project", "sessions"].includes(scope)) throw new ExportError("INVALID_EXPORT_SCOPE", "Unsupported export scope");
   if (scope === "all") next.all = true;
   else if (scope === "sessions") {
-    if (options.sessionIds !== undefined && (!Array.isArray(options.sessionIds) || !options.sessionIds.length || !options.sessionIds.every(isValidSessionIdArgument))) throw new ExportError("INVALID_SESSION_SELECTION", "Session IDs must be a nonempty list of session IDs");
-    if (!options.sessionIds && typeof options.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires session IDs or a selection callback");
-    next.session = options.sessionIds ? [...new Set(options.sessionIds)] : [];
+    const hasIds = options.sessionIds !== undefined;
+    const hasCallback = options.onSelectSessions !== undefined;
+    if (hasIds === hasCallback) throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires either session IDs or a selection callback, not both");
+    if (hasIds && !isValidSessionKeyList(options.sessionIds)) throw new ExportError("INVALID_SESSION_SELECTION", "Session IDs must be a nonempty list of session IDs from --list-sessions");
+    if (hasCallback && typeof options.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "onSelectSessions must be a function");
+    next.session = hasIds ? [...new Set(options.sessionIds)] : [];
   }
   else if (scope === "recorded-project") {
     if (options.recordedProjectPath !== undefined && (typeof options.recordedProjectPath !== "string" || !options.recordedProjectPath)) throw new ExportError("INVALID_PROJECT_SELECTION", "A recorded project path must be a nonempty string");
@@ -300,7 +307,7 @@ function argsFromExportOptions(options) {
     next["recorded-project"] = options.recordedProjectPath || "";
   } else next.project = options.workspacePath || options.projectFilter || "";
   if (options.recordedProjectPath !== undefined && scope !== "recorded-project") throw new ExportError("INVALID_PROJECT_SELECTION", "recordedProjectPath requires recorded-project scope");
-  if (options.sessionIds !== undefined && scope !== "sessions") throw new ExportError("INVALID_SESSION_SELECTION", "sessionIds requires sessions scope");
+  if ((options.sessionIds !== undefined || options.onSelectSessions !== undefined) && scope !== "sessions") throw new ExportError("INVALID_SESSION_SELECTION", "sessionIds and onSelectSessions require sessions scope");
   if (options.historyProjects !== undefined) {
     if (!Array.isArray(options.historyProjects) || options.historyProjects.some(cwd => !historyProjectIdentity(cwd))) throw new ExportError("INVALID_PROJECT_SELECTION", "History projects must be absolute recorded paths");
     next["history-project"] = [...options.historyProjects];
@@ -624,14 +631,21 @@ async function runCommandInternal(context, { print, profiler, runState }) {
 
   if (listSessionsOnly) {
     throwIfExportAborted(context.abortSignal);
-    if (print) printSessionList(metas, context);
-    const sessionInventory = metas.map((meta) => ({
-      session_id: meta.id || meta.session_id || "",
-      recorded_path: meta.cwd || "",
-      storage: meta.storage || "active",
-      started_at: formatDerivedTimestamp(meta.timestamp),
-      source_filename: path.basename(meta.file || ""),
-    }));
+    const keys = await listedSelectionKeys(metas, context.abortSignal);
+    const projectsByKey = selectionKeyProjectCounts(metas, meta => keys.get(meta));
+    if (print) printSessionList(metas, context, keys, projectsByKey);
+    const sessionInventory = metas.map((meta) => {
+      const key = keys.get(meta);
+      return {
+        session_id: meta.id || meta.session_id || "",
+        selection_key: key || null,
+        ambiguous: Boolean(key) && projectsByKey.get(key) > 1,
+        recorded_path: meta.cwd || "",
+        storage: meta.storage || "active",
+        started_at: formatDerivedTimestamp(meta.timestamp),
+        source_filename: path.basename(meta.file || ""),
+      };
+    });
     return { sessions: metas.length, locations, sessionInventory };
   }
 
@@ -994,33 +1008,77 @@ async function summarizeRecordedSources(entries, abortSignal, titleIndex = null)
   });
 }
 
-function recordedSessionId(meta) {
-  return meta.id || meta.session_id || "";
+// The key that --list-sessions, the picker and --session share. It comes from
+// the file name or from the first record, which every path reads. An ID that a
+// file records only later gives no key: such a session cannot be chosen on its
+// own without reading the whole file, so it is listed as not selectable.
+function sessionSelectionKey(meta) {
+  return meta.idSource === "filename" || meta.idSource === "session_meta" ? meta.id || "" : "";
+}
+
+// --list-sessions reads complete files, which can find an ID after the first
+// record. Its keys come from the same bounded first-record discovery as exports.
+async function listedSelectionKeys(metas, abortSignal) {
+  const keys = new Map();
+  for (const meta of metas) {
+    throwIfExportAborted(abortSignal);
+    if (meta.idSource === "filename") keys.set(meta, meta.id);
+    else keys.set(meta, sessionSelectionKey(await readSessionDiscoveryMeta(meta.file, { abortSignal })));
+  }
+  return keys;
+}
+
+function sessionProjectIdentity(meta) {
+  return recordedPathIdentity(meta.cwd || "") || `literal\0${meta.cwd || ""}`;
+}
+
+function selectionKeyProjectCounts(metas, keyOf) {
+  const projects = new Map();
+  for (const meta of metas) {
+    const key = keyOf(meta);
+    if (!key) continue;
+    if (!projects.has(key)) projects.set(key, new Set());
+    projects.get(key).add(sessionProjectIdentity(meta));
+  }
+  return new Map([...projects].map(([key, identities]) => [key, identities.size]));
 }
 
 function isValidSessionIdArgument(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 256 && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-// One entry per session ID, newest first. Sources that share an ID stay one entry.
+function isValidSessionKeyList(value) {
+  return Array.isArray(value) && value.length > 0 && value.every(isValidSessionIdArgument);
+}
+
+// One entry per selection key, newest first. Sources that share a key stay one
+// entry; a key recorded for several projects is marked ambiguous. A session
+// without a key is its own entry and is marked as not selectable.
 function recordedSessionInventory(metas, entries = metas, titleIndex = null) {
   const dependencies = indexSourceDependencies(entries);
   const groups = new Map();
   for (const meta of metas) {
-    const sessionId = recordedSessionId(meta);
-    if (!sessionId) continue;
-    if (!groups.has(sessionId)) groups.set(sessionId, []);
-    groups.get(sessionId).push(meta);
+    const key = sessionSelectionKey(meta);
+    const group = key ? `key\0${key}` : `file\0${meta.file}`;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(meta);
   }
   const instant = value => (typeof value === "string" ? Date.parse(value) : NaN);
-  return Object.freeze([...groups].map(([sessionId, group]) => {
+  return Object.freeze([...groups.values()].map((group) => {
+    const selectionKey = sessionSelectionKey(group[0]);
     const started = group.map(meta => instant(meta.timestamp)).filter(Number.isFinite);
     const updated = group.map(meta => instant(meta.recordedLastSessionAt || meta.timestamp)).filter(Number.isFinite);
-    const indexedTitle = titleIndex?.get(sessionId)?.threadName;
+    const sessionId = group[0].id || group[0].session_id || "";
+    const indexedTitle = sessionId ? titleIndex?.get(sessionId)?.threadName : undefined;
+    const projectCount = new Set(group.map(sessionProjectIdentity)).size;
     return Object.freeze({
       sourceFingerprint: inventoryFingerprint(dependencies(group)),
+      selectionKey,
+      selectable: Boolean(selectionKey),
+      ambiguous: projectCount > 1,
+      projectCount,
       sessionId,
-      title: typeof indexedTitle === "string" ? indexedTitle : "",
+      title: typeof indexedTitle === "string" ? redactSecrets(indexedTitle) : "",
       cwd: group.find(meta => typeof meta.cwd === "string" && meta.cwd)?.cwd || "",
       storage: group.every(meta => meta.storage === "archived") ? "archived" : "active",
       sourceCount: group.length,
@@ -1028,31 +1086,36 @@ function recordedSessionInventory(metas, entries = metas, titleIndex = null) {
       startedAt: started.length ? new Date(Math.min(...started)).toISOString() : "",
       lastSessionAt: updated.length ? new Date(Math.max(...updated)).toISOString() : "",
     });
-  }).sort((left, right) => right.startedAt.localeCompare(left.startedAt) || left.sessionId.localeCompare(right.sessionId)));
+  }).sort((left, right) => right.startedAt.localeCompare(left.startedAt) || left.selectionKey.localeCompare(right.selectionKey) || left.sessionId.localeCompare(right.sessionId)));
 }
 
+// Direct keys and a callback's choice follow the same rules: valid keys from
+// the current inventory, each naming exactly one project.
 async function selectRecordedSessions(metas, entries, titleIndex, context) {
+  const sessions = recordedSessionInventory(metas, entries, titleIndex);
   let requested = context.sessionIds;
   if (!requested.length) {
     if (typeof context.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires session IDs or a selection callback");
-    const sessions = recordedSessionInventory(metas, entries, titleIndex);
     const chosen = await context.onSelectSessions(Object.freeze({ sessions }));
     throwIfExportAborted(context.abortSignal);
     if (chosen === null || chosen === undefined) throw new ExportError("EXPORT_CANCELLED", "Session selection was cancelled");
-    if (!Array.isArray(chosen) || !chosen.length || chosen.some(id => typeof id !== "string" || !sessions.some(session => session.sessionId === id))) {
+    if (!isValidSessionKeyList(chosen)) throw new ExportError("INVALID_SESSION_SELECTION", "The session selection must be a nonempty list of session IDs");
+    requested = [...new Set(chosen)];
+    if (requested.some(key => !sessions.some(session => session.selectable && session.selectionKey === key))) {
       throw new ExportError("INVALID_SESSION_SELECTION", "Selected session was not in the recorded inventory");
     }
-    requested = chosen;
   }
-  const wanted = new Set(requested);
-  const selected = metas.filter(meta => wanted.has(recordedSessionId(meta)));
-  const found = new Set(selected.map(recordedSessionId));
-  const missing = [...wanted].filter(id => !found.has(id));
+  const missing = requested.filter(key => !sessions.some(session => session.selectable && session.selectionKey === key));
   if (missing.length) {
     const more = missing.length > 1 ? ` and ${missing.length - 1} more` : "";
     throw new ExportError("NO_SESSION_MATCH", `No local session was found with ID ${JSON.stringify(missing[0])}${more}.`);
   }
-  return selected;
+  const ambiguous = sessions.find(session => session.ambiguous && requested.includes(session.selectionKey));
+  if (ambiguous) {
+    throw new ExportError("AMBIGUOUS_SESSION_ID", `Session ID ${JSON.stringify(ambiguous.selectionKey)} is recorded for ${ambiguous.projectCount} different projects. Export one of those projects instead.`);
+  }
+  const wanted = new Set(requested);
+  return metas.filter(meta => wanted.has(sessionSelectionKey(meta)));
 }
 
 function indexSourceDependencies(entries) {
@@ -1180,6 +1243,7 @@ function parseArgs(argv) {
     }
   }
   if ([parsed.all, parsed.project, parsed["recorded-project"], parsed.session].filter(Boolean).length > 1) throw cliUsageError("CLI_SELECTION_CONFLICT", "Use only one of --all, --project, --recorded-project or --session.");
+  if (parsed.session && (parsed.list || parsed["list-sessions"] || parsed.diagnose)) throw cliUsageError("CLI_SELECTION_CONFLICT", "--session exports sessions and cannot be combined with --list, --list-sessions or --diagnose.");
   if (parsed.profile && !Object.hasOwn(EXPORT_PROFILES, parsed.profile)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported export profile: ${parsed.profile}`);
   if (parsed["report-format"] && !["text", "json"].includes(parsed["report-format"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported report format: ${parsed["report-format"]}`);
   if (parsed["recorded-project"] && !recordedPathIdentity(parsed["recorded-project"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "Argument --recorded-project requires an absolute recorded path.");
@@ -4540,7 +4604,17 @@ function printProjectList(metas, context) {
   }
 }
 
-function printSessionList(metas, context) {
+// One line per session: control, line and direction characters in recorded
+// values are shown as \uXXXX escapes. The listed values stay unchanged.
+function displayLine(value) {
+  return [...String(value)].map(character => {
+    const code = character.codePointAt(0);
+    const directionControl = code === 0x061c || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+    return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 || directionControl ? `\\u${code.toString(16).padStart(4, "0")}` : character;
+  }).join("");
+}
+
+function printSessionList(metas, context, keys = new Map(), projectsByKey = new Map()) {
   const { sessionsDir, includeArchived, archivedSessionsDir } = context;
   console.log(`Active sessions directory: ${sessionsDir}`);
   console.log(`Archived sessions directory: ${includeArchived ? archivedSessionsDir : "disabled"}`);
@@ -4554,14 +4628,18 @@ function printSessionList(metas, context) {
   });
   for (const meta of rows) {
     const storage = meta.storage || "active";
-    const title = meta.title || "(untitled)";
+    const title = meta.title ? redactSecrets(meta.title) : "(untitled)";
     const project = meta.cwd || "(unknown project)";
     const started = meta.timestamp || "unknown date";
-    const id = meta.id || path.basename(meta.file || "", ".jsonl") || "unknown id";
-    console.log(`- [${storage}] ${title} | ${project} | ${started} | ${id} | ${path.basename(meta.file || "")}`);
+    const key = keys.get(meta);
+    const shownId = meta.id || path.basename(meta.file || "", ".jsonl") || "unknown id";
+    const id = !key ? `${shownId} (no stable ID: not selectable with --session)`
+      : (projectsByKey.get(key) > 1 ? `${key} (ID in ${projectsByKey.get(key)} projects: not selectable with --session)` : key);
+    console.log(`- [${storage}] ${[title, project, started, id, path.basename(meta.file || "")].map(displayLine).join(" | ")}`);
   }
   console.log("");
   console.log("Note: byte-identical copies with the same session ID are shown once only after full size and SHA-256 proof; other multi-source relations remain explicit.");
+  console.log("Pass the ID column unchanged to --session.");
 }
 
 function printDiagnostics(parsedEntries, metas, locations, context) {

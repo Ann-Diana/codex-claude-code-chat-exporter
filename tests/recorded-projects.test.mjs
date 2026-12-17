@@ -589,10 +589,13 @@ test("title index bounds physical bytes and retained fields across line endings 
   await assert.rejects(load(" ".repeat(65536 * 2 + 1), { ...limits, lineBytes: 65536 * 2 }), tooLarge);
 });
 
-test("single-session export selects exact session IDs from the CLI, the API and a picker callback", async () => {
+const CLI = path.resolve("bin/export-codex-project-chats.mjs");
+const SECRET = "ghp_" + "B".repeat(36);
+
+test("single-session export selects exact keys from the CLI, the API and a picker callback", async () => {
   const { temp, codexHome } = await fixture();
   try {
-    await fs.writeFile(path.join(codexHome, "session_index.jsonl"), JSON.stringify({ id: "synthetic-2", thread_name: "Child folder chat", updated_at: "2026-08-03T10:00:00Z" }) + "\n");
+    await fs.writeFile(path.join(codexHome, "session_index.jsonl"), JSON.stringify({ id: "synthetic-2", thread_name: `Child folder chat ${SECRET}`, updated_at: "2026-08-03T10:00:00Z" }) + "\n");
     const direct = await exportArchive({ codexHome, outputDirectory: path.join(temp, "direct"), scope: "sessions", sessionIds: ["synthetic-1"] });
     assert.equal(direct.exportedSessionCount, 1);
     assert.equal(JSON.parse(await fs.readFile(direct.manifestPath, "utf8")).sessions.length, 1);
@@ -602,43 +605,134 @@ test("single-session export selects exact session IDs from the CLI, the API and 
       onSelectSessions: ({ sessions }) => {
         calls += 1;
         assert.ok(Object.isFrozen(sessions) && sessions.every(Object.isFrozen));
-        assert.deepEqual(sessions.map(session => session.sessionId).sort(), ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3"]);
-        const child = sessions.find(session => session.sessionId === "synthetic-2");
-        assert.equal(child.title, "Child folder chat");
+        assert.deepEqual(sessions.map(session => session.selectionKey).sort(), ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3"]);
+        assert.ok(sessions.every(session => session.selectable && !session.ambiguous && session.projectCount === 1));
+        const child = sessions.find(session => session.selectionKey === "synthetic-2");
+        assert.ok(child.title.startsWith("Child folder chat "), "the index title is used");
+        assert.equal(child.title.includes(SECRET), false, "titles are masked like reading views");
         assert.equal(child.cwd, childPath);
         assert.equal(child.sourceFingerprint.length, 64);
         assert.equal(child.startedAt, "2026-08-01T10:00:00.000Z");
-        return ["synthetic-2"];
+        return ["synthetic-2", "synthetic-3"];
       },
     });
     assert.equal(calls, 1);
-    assert.equal(picked.exportedSessionCount, 1);
-    const manifest = JSON.parse(await fs.readFile(picked.manifestPath, "utf8"));
-    assert.ok(manifest.sessions.every(s => s.cwd === childPath || s.project === childPath));
+    assert.equal(picked.exportedSessionCount, 2, "a multiple choice exports exactly the chosen sessions");
 
     const outputDirectory = path.join(temp, "cli");
-    await execute(process.execPath, [path.resolve("bin/export-codex-project-chats.mjs"), "--codex-home", codexHome, "--out", outputDirectory, "--session", "synthetic-1", "--session", "synthetic-3", "--session", "synthetic-1"]);
+    await execute(process.execPath, [CLI, "--codex-home", codexHome, "--out", outputDirectory, "--session", "synthetic-1", "--session", "synthetic-3", "--session", "synthetic-1"]);
     assert.equal(JSON.parse(await fs.readFile(path.join(outputDirectory, "manifest.json"), "utf8")).sessions.length, 2);
-    for (const args of [["--session"], ["--all", "--session", "synthetic-1"], ["--recorded-project", oldPath, "--session", "synthetic-1"], ["--session", " synthetic-1"]]) {
-      await assert.rejects(() => execute(process.execPath, [path.resolve("bin/export-codex-project-chats.mjs"), ...args]), e => e.code === 2);
+    for (const args of [["--session"], ["--all", "--session", "synthetic-1"], ["--recorded-project", oldPath, "--session", "synthetic-1"], ["--session", " synthetic-1"],
+      ["--list-sessions", "--session", "synthetic-1"], ["--list", "--session", "synthetic-1"], ["--diagnose", "--session", "synthetic-1"]]) {
+      await assert.rejects(() => execute(process.execPath, [CLI, "--codex-home", codexHome, ...args]), e => e.code === 2, args.join(" "));
     }
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 });
 
-test("single-session selection fails closed on cancellation, unknown IDs and invalid choices", async () => {
+test("single-session selection fails closed on contradictions, cancellation, unknown IDs and invalid choices", async () => {
   const { temp, codexHome } = await fixture();
   try {
-    const cases = [[null, "EXPORT_CANCELLED"], [undefined, "EXPORT_CANCELLED"], [[], "INVALID_SESSION_SELECTION"], ["synthetic-1", "INVALID_SESSION_SELECTION"], [["synthetic-missing"], "INVALID_SESSION_SELECTION"], [[{}], "INVALID_SESSION_SELECTION"]];
+    const cases = [[null, "EXPORT_CANCELLED"], [undefined, "EXPORT_CANCELLED"], [[], "INVALID_SESSION_SELECTION"], ["synthetic-1", "INVALID_SESSION_SELECTION"],
+      [["synthetic-missing"], "INVALID_SESSION_SELECTION"], [[{}], "INVALID_SESSION_SELECTION"], [[" synthetic-1"], "INVALID_SESSION_SELECTION"], [["synthetic-1", "synthetic-missing"], "INVALID_SESSION_SELECTION"]];
     for (const [i, [choice, code]] of cases.entries()) {
       const outputDirectory = path.join(temp, `choice-${i}`);
       await assert.rejects(() => exportArchive({ codexHome, outputDirectory, scope: "sessions", onSelectSessions: () => choice }), e => e.code === code);
-      assert.deepEqual(await fs.readdir(outputDirectory), [], "no export or temporary files before a valid selection");
+      assert.deepEqual(await fs.readdir(outputDirectory), [], "the early destination check may leave an empty folder, never an archive");
     }
     const missing = path.join(temp, "missing");
     await assert.rejects(() => exportArchive({ codexHome, outputDirectory: missing, scope: "sessions", sessionIds: ["synthetic-1", "synthetic-missing"] }), e => e.code === "NO_SESSION_MATCH" && e.message.includes("synthetic-missing"));
     assert.deepEqual(await fs.readdir(missing), []);
-    await assert.rejects(() => exportArchive({ scope: "sessions" }), e => e.code === "INVALID_SESSION_SELECTION");
-    await assert.rejects(() => exportArchive({ scope: "sessions", sessionIds: [] }), e => e.code === "INVALID_SESSION_SELECTION");
-    await assert.rejects(() => exportArchive({ scope: "all", sessionIds: ["synthetic-1"] }), e => e.code === "INVALID_SESSION_SELECTION");
+
+    const pick = () => ["synthetic-1"];
+    const contradictions = [
+      { scope: "all", onSelectSessions: pick },
+      { scope: "project", workspacePath: oldPath, onSelectSessions: pick },
+      { scope: "recorded-project", recordedProjectPath: oldPath, sessionIds: ["synthetic-1"] },
+      { scope: "all", sessionIds: ["synthetic-1"] },
+      { scope: "sessions", sessionIds: ["synthetic-1"], onSelectSessions: pick },
+      { scope: "sessions", onSelectSessions: "synthetic-1" },
+      { scope: "sessions" },
+      { scope: "sessions", sessionIds: [] },
+      { scope: "sessions", sessionIds: ["bad\nid"] },
+    ];
+    for (const [i, options] of contradictions.entries()) {
+      const outputDirectory = path.join(temp, `contradiction-${i}`);
+      await assert.rejects(() => exportArchive({ codexHome, outputDirectory, ...options }), e => e.code === "INVALID_SESSION_SELECTION");
+      await assert.rejects(fs.stat(outputDirectory), e => e.code === "ENOENT", "options are rejected before any source or destination access");
+    }
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+test("listed session keys work unchanged in --session, and sessions without a stable key say so", async () => {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "session-keys-")));
+  try {
+    const codexHome = path.join(temp, "source");
+    const dir = path.join(codexHome, "sessions", "2026", "08", "01");
+    await fs.mkdir(dir, { recursive: true });
+    const uuid = "0a0a0a0a-1111-4111-8111-000000000001";
+    const at = "2026-08-01T10:00:00Z";
+    const reply = { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Synthetic." }] } };
+    const write = (name, rows) => fs.writeFile(path.join(dir, name), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    await write(`rollout-2026-08-01T10-00-00-${uuid}.jsonl`, [{ type: "session_meta", timestamp: at, payload: { id: uuid, cwd: oldPath, timestamp: at } }, reply]);
+    await write("rollout-first-record.jsonl", [{ type: "session_meta", timestamp: at, payload: { id: "first-record-id", cwd: path.join(oldPath, "odd\npath\u202e"), timestamp: at } }, reply]);
+    await write("rollout-no-id.jsonl", [{ type: "session_meta", timestamp: at, payload: { cwd: oldPath, timestamp: at } }, reply]);
+    await write("rollout-late-id.jsonl", [{ type: "turn_context", timestamp: at, payload: { cwd: oldPath } }, { type: "session_meta", timestamp: at, payload: { id: "late-record-id", cwd: oldPath, timestamp: at } }, reply]);
+
+    const listed = JSON.parse((await execute(process.execPath, [CLI, "--codex-home", codexHome, "--list-sessions", "--report-format", "json"])).stdout);
+    const bySource = Object.fromEntries(listed.sessions.map(session => [session.source_filename, session]));
+    assert.equal(bySource[`rollout-2026-08-01T10-00-00-${uuid}.jsonl`].selection_key, uuid);
+    assert.equal(bySource["rollout-first-record.jsonl"].selection_key, "first-record-id");
+    assert.equal(bySource["rollout-no-id.jsonl"].selection_key, null);
+    assert.equal(bySource["rollout-late-id.jsonl"].selection_key, null, "an ID found only after the first record is not a selection key");
+    assert.ok(listed.sessions.every(session => session.ambiguous === false));
+
+    const text = (await execute(process.execPath, [CLI, "--codex-home", codexHome, "--list-sessions"])).stdout;
+    assert.match(text, new RegExp(`\\| ${uuid} \\| rollout-2026`));
+    const sessionLines = text.split(/\r?\n/).filter(line => line.startsWith("- ["));
+    assert.equal(sessionLines.length, 4, "each session stays on one line");
+    assert.ok(sessionLines.some(line => line.includes("odd\\u000apath\\u202e")), "control characters in paths are made visible");
+    assert.match(text, /\| first-record-id \| rollout-first-record\.jsonl/);
+    assert.match(text, /not selectable with --session\) \| rollout-no-id\.jsonl/);
+    assert.match(text, /late-record-id \(no stable ID: not selectable with --session\) \| rollout-late-id\.jsonl/);
+
+    for (const key of [uuid, "first-record-id"]) {
+      const out = path.join(temp, `out-${key}`);
+      await execute(process.execPath, [CLI, "--codex-home", codexHome, "--out", out, "--session", key]);
+      const sessions = JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions;
+      assert.equal(sessions.length, 1, key);
+    }
+    const late = path.join(temp, "out-late");
+    await assert.rejects(() => execute(process.execPath, [CLI, "--codex-home", codexHome, "--out", late, "--session", "late-record-id"]), e => e.code === 1 && e.stderr.includes("late-record-id") && e.stderr.includes("not selectable"));
+
+    let seen;
+    await assert.rejects(() => exportArchive({ codexHome, outputDirectory: path.join(temp, "picker"), scope: "sessions", onSelectSessions: ({ sessions }) => { seen = sessions; return null; } }), { code: "EXPORT_CANCELLED" });
+    assert.equal(seen.length, 4);
+    assert.equal(seen.filter(session => !session.selectable && session.selectionKey === "").length, 2, "both sessions without a stable key are listed, marked as not selectable");
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+test("a session ID recorded for two projects is marked and refused instead of choosing one", async () => {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "session-ambiguous-")));
+  try {
+    const codexHome = path.join(temp, "source");
+    const dir = path.join(codexHome, "sessions", "2026", "08", "01");
+    await fs.mkdir(dir, { recursive: true });
+    const at = "2026-08-01T10:00:00Z";
+    for (const [name, cwd] of [["rollout-a.jsonl", oldPath], ["rollout-b.jsonl", renamedPath]]) {
+      const rows = [{ type: "session_meta", timestamp: at, payload: { id: "shared-id", cwd, timestamp: at } },
+        { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: name }] } }];
+      await fs.writeFile(path.join(dir, name), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    }
+    const listed = JSON.parse((await execute(process.execPath, [CLI, "--codex-home", codexHome, "--list-sessions", "--report-format", "json"])).stdout);
+    assert.ok(listed.sessions.length === 2 && listed.sessions.every(session => session.ambiguous && session.selection_key === "shared-id"));
+    const text = (await execute(process.execPath, [CLI, "--codex-home", codexHome, "--list-sessions"])).stdout;
+    assert.match(text, /shared-id \(ID in 2 projects: not selectable with --session\)/);
+    const out = path.join(temp, "out");
+    await assert.rejects(() => exportArchive({ codexHome, outputDirectory: out, scope: "sessions", sessionIds: ["shared-id"] }),
+      e => e.code === "AMBIGUOUS_SESSION_ID" && !e.message.includes(oldPath) && !e.message.includes(renamedPath));
+    assert.deepEqual(await fs.readdir(out), []);
+    let seen;
+    await assert.rejects(() => exportArchive({ codexHome, outputDirectory: path.join(temp, "picker"), scope: "sessions", onSelectSessions: ({ sessions }) => { seen = sessions; return ["shared-id"]; } }), { code: "AMBIGUOUS_SESSION_ID" });
+    assert.deepEqual(seen.map(session => [session.ambiguous, session.projectCount, session.sourceCount]), [[true, 2, 2]]);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 });

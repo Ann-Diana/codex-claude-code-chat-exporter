@@ -4,7 +4,7 @@ import { PRODUCT_NAME } from "../lib/product-name.mjs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { exportClaudeCodeArchive, isValidClaudeSessionId, listClaudeCodeProjects, listRoutableClaudeSessions } from "../lib/claude-code-export.mjs";
+import { exportClaudeCodeArchive, isValidClaudeSelectionKey, listClaudeCodeProjects, listRoutableClaudeSessions } from "../lib/claude-code-export.mjs";
 
 import { displayField, isUnpairedSurrogate, unicodeEscape } from "../lib/claude-display.mjs";
 
@@ -26,11 +26,13 @@ export function parseClaudeCodeArgs(argv) {
     index += 1;
     if (name === "format") args.format.push(...value.split(","));
     else if (name === "session") {
-      if (!isValidClaudeSessionId(value)) throw usageError("--session needs a session ID as --list-sessions prints it.");
+      if (!isValidClaudeSelectionKey(value)) throw usageError("--session needs a session ID as --list-sessions prints it.");
       if (!args.session.includes(value)) args.session.push(value);
     } else args[name] = value;
   }
   if ([args.all, args.project, args.session.length].filter(Boolean).length > 1) throw usageError("Choose only one of --all, --project or --session.");
+  if (args.session.length && (args.list || args["list-sessions"])) throw usageError("--session exports sessions and cannot be combined with --list or --list-sessions.");
+  if (args["list-sessions"] && (args.list || args.all || args.project)) throw usageError("--list-sessions cannot be combined with --list, --all or --project.");
   return args;
 }
 
@@ -54,9 +56,13 @@ export function formatProjectLine(project) {
   return `${project.sessions}\t${displayField(project.latestTimestamp)}\t${where}`;
 }
 
-// One session per line: ID, last change, working directory and title.
+// One session per line: selection key for --session, last change, working
+// directory (or "(unknown)" and the project folder) and title.
 export function formatSessionLine(session) {
-  return [session.sessionId, session.updatedAt, session.cwd || "(unknown)", session.title || "(untitled)"].map(value => displayField(value)).join("\t");
+  const where = session.cwd
+    ? displayField(session.cwd, (char, index) => index === 0 && char === "(")
+    : `(unknown) ${displayField(session.projectStorageDir)}`;
+  return [displayField(session.selectionKey), displayField(session.updatedAt), where, displayField(session.title || "(untitled)")].join("\t");
 }
 
 // A --project value crosses the process boundary as an argument. On the way,

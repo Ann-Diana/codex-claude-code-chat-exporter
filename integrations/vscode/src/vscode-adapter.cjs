@@ -198,12 +198,16 @@ function createExtensionAdapter(vscode, injected = {}) {
         }
       });
       const show = value => exporter.displayField(value, character => character === "$" || character === "\uFFFD");
-      const chosen = await chooseSessions(sessions.map(session => ({ ...session, date: session.updatedAt })), "Claude Code", show);
+      const entries = sessions.map(session => ({
+        ...session, date: session.updatedAt, usable: true,
+        marker: session.ambiguous ? "ID in several project folders" : "",
+      }));
+      const chosen = await chooseSessions(entries, "Claude Code", show);
       if (!chosen) return null;
       return { ...prepared, scopeOptions: {
         scope: "sessions",
-        sessionIds: chosen.map(session => session.sessionId),
-        expectedSessionBindings: Object.fromEntries(chosen.map(session => [session.sessionId, session.binding])),
+        sessionIds: chosen.map(session => session.selectionKey),
+        expectedSessionBindings: Object.fromEntries(chosen.map(session => [session.selectionKey, session.binding])),
       } };
     }
     let workspacePath;
@@ -319,7 +323,11 @@ function createExtensionAdapter(vscode, injected = {}) {
     if (scope === "all") return { exporter, codexHome, scopeOptions: { scope: "all" } };
     if (scope === "sessions") {
       if (!Array.isArray(inventory.sessions)) throw createAdapterError("PACKAGED_EXPORTER_API_MISSING", "The packaged exporter cannot list single sessions.");
-      const chosen = await chooseSessions(inventory.sessions.map(session => ({ ...session, date: session.startedAt })), "Codex", displayRecordedPath);
+      const entries = inventory.sessions.map(session => ({
+        ...session, date: session.startedAt, usable: session.selectable && !session.ambiguous,
+        marker: !session.selectable ? "no stable ID" : (session.ambiguous ? `ID in ${session.projectCount} projects` : ""),
+      }));
+      const chosen = await chooseSessions(entries, "Codex", displayRecordedPath);
       return chosen ? { exporter, codexHome, scopeOptions: { scope: "sessions", selectedSessions: chosen } } : null;
     }
 
@@ -371,21 +379,38 @@ function createExtensionAdapter(vscode, injected = {}) {
     return picked && projects.includes(picked.project) ? picked.project : null;
   }
 
-  // A plain-text list of sessions, newest first. Titles are shortened and
-  // made visible for display only; the choice returns the original entries.
+  // A plain-text list of sessions, newest first. Each entry shows date, time,
+  // folder and a short ID long enough to tell entries apart. The display is
+  // bounded before anything is formatted: a longer list stops with an
+  // explanation instead of leaving entries out. Titles are shortened and made
+  // visible for display only; the choice returns the original entries.
   async function chooseSessions(sessions, sourceLabel, show) {
     if (!sessions.length) {
       await vscode.window.showWarningMessage(`No ${sourceLabel} sessions were found.`);
       return null;
     }
-    const items = sessions.map(session => {
+    let remaining = SESSION_PICKER_LIMITS.totalUnits;
+    for (const session of sessions) {
+      const cost = sessionDisplayCost(session);
+      if (cost > SESSION_PICKER_LIMITS.entryUnits || cost > remaining) {
+        throw createAdapterError("SESSION_PICKER_DISPLAY_LIMIT", `The ${sourceLabel} session list exceeds the display limit and could not be shown in full. Export a project instead, or use the CLI with --list-sessions and --session.`);
+      }
+      remaining -= cost;
+    }
+    // Only entries with a selection key show an ID; others are marked instead.
+    const shownIds = sessions.map(session => (session.selectionKey ? session.sessionId || session.selectionKey : ""));
+    const shortIds = distinctPrefixes(shownIds, 8);
+    const items = sessions.map((session, index) => {
       const cwd = typeof session.cwd === "string" ? session.cwd : "";
       const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
       const title = show(shortenDisplayTitle(session.title));
+      const parts = [formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder", shownIds[index] ? show(shortIds[index]) : "no ID"];
+      if (session.marker) parts.push(session.marker);
+      const storage = session.projectStorageDir && (!cwd || session.ambiguous) ? ` · project folder ${show(session.projectStorageDir)}` : "";
       return {
         label: title || "Untitled session",
-        description: `${formatInventoryDate(session.date)} · ${cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"}`,
-        detail: cwd ? show(cwd) : "No recorded working directory",
+        description: parts.join(" · "),
+        detail: (cwd ? show(cwd) : "No recorded working directory") + storage,
         session,
       };
     });
@@ -397,6 +422,11 @@ function createExtensionAdapter(vscode, injected = {}) {
       matchOnDetail: true,
     });
     if (!Array.isArray(picked) || !picked.length || !picked.every(item => items.includes(item))) return null;
+    const unusable = picked.filter(item => !item.session.usable);
+    if (unusable.length) {
+      await vscode.window.showWarningMessage(`${unusable.length === 1 ? "One selected session" : `${unusable.length} selected sessions`} cannot be exported on its own (${unusable[0].session.marker}). Export its project instead.`);
+      return null;
+    }
     writeDiagnostic("sessions_selected", { session_count: picked.length });
     return picked.map(item => item.session);
   }
@@ -652,11 +682,11 @@ function createExtensionAdapter(vscode, injected = {}) {
       const expectedSessions = scopeOptions.selectedSessions;
       options.onSelectSessions = ({ sessions }) => {
         const unchanged = expectedSessions.every(expected => {
-          const current = sessions.find(session => session.sessionId === expected.sessionId);
-          return current && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
+          const current = sessions.find(session => session.selectable && session.selectionKey === expected.selectionKey);
+          return current && !current.ambiguous && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
         });
         if (!unchanged) throw createAdapterError("RECORDED_PROJECT_INVENTORY_CHANGED", "The selected sessions changed before export started. Review the session selection again.");
-        return expectedSessions.map(session => session.sessionId);
+        return expectedSessions.map(session => session.selectionKey);
       };
     }
     if (scopeOptions.selectedProject) {
@@ -1066,10 +1096,42 @@ function resolveConfiguredProfile(explicitProfile) {
   return explicitProfile || "complete";
 }
 
+// UTF-16 code units for the session picker, including a fixed allowance per
+// entry. Display escaping emits at most six units per input unit.
+const SESSION_PICKER_LIMITS = Object.freeze({ entryUnits: 64 * 1024, totalUnits: 1024 * 1024, titleUnits: 4096 });
+
+function sessionDisplayCost(session) {
+  const length = value => (typeof value === "string" ? value.length : 0);
+  return 256 + 6 * Math.min(length(session.title), SESSION_PICKER_LIMITS.titleUnits) + 12 * length(session.cwd)
+    + 6 * length(session.sessionId) + 6 * length(session.projectStorageDir) + 2 * length(session.marker);
+}
+
 function shortenDisplayTitle(value) {
-  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  const text = typeof value === "string" ? value.slice(0, SESSION_PICKER_LIMITS.titleUnits).replace(/\s+/g, " ").trim() : "";
   const characters = [...text];
   return characters.length > 120 ? characters.slice(0, 119).join("") + "…" : text;
+}
+
+// The shortest prefix of each ID, at least `minimum` long, that no other
+// different ID shares. Equal IDs keep their full text.
+function distinctPrefixes(ids, minimum) {
+  const values = [...new Set(ids)].sort((left, right) => (left < right ? -1 : (left > right ? 1 : 0)));
+  const common = (left, right) => {
+    let index = 0;
+    while (index < left.length && index < right.length && left[index] === right[index]) index += 1;
+    return index;
+  };
+  const lengths = new Map(values.map(value => [value, minimum]));
+  for (let position = 1; position < values.length; position += 1) {
+    const shared = common(values[position - 1], values[position]) + 1;
+    for (const value of [values[position - 1], values[position]]) lengths.set(value, Math.max(lengths.get(value), shared));
+  }
+  return ids.map(id => (id.length > lengths.get(id) ? id.slice(0, lengths.get(id)) : id));
+}
+
+function formatSessionTime(value) {
+  const milliseconds = Date.parse(value || "");
+  return Number.isFinite(milliseconds) ? new Date(milliseconds).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown date";
 }
 
 function formatSessionCount(count) {

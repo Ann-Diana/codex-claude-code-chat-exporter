@@ -4,7 +4,7 @@ Export your local Codex and Claude Code conversations to Markdown, HTML, editabl
 
 **[Install from Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode)** · Free and open source · No separate Node.js installation for the extension
 
-Keep a readable record of a project's decisions, review an earlier session or prepare a handoff. Choose the current workspace, a previous project or all local sessions. Exports run locally, with no telemetry or cloud conversion.
+Keep a readable record of a project's decisions, review an earlier session or prepare a handoff. Choose the current workspace, a previous project, single chats or all local sessions. Exports run locally, with no telemetry or cloud conversion.
 
 [![Latest release](https://img.shields.io/github/v/release/Ann-Diana/codex-claude-code-chat-exporter?style=flat-square&label=release)](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/releases/latest)
 [![CLI platforms](https://img.shields.io/badge/CLI-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square)](#choose-how-to-run)
@@ -189,7 +189,7 @@ DOCX and PDF may have different page counts because their layout engines differ.
 
 - **Current Workspace** uses exact stored-path identity for the local VS Code workspace.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an original recorded path for either source. The Codex picker also shows spelling variants, counts, source bytes and date range.
-- **Single Sessions…** lists the selected source’s sessions newest first with title, date and folder. Choose one or more; only those are exported.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Choose one or more; only those are exported. Sessions without a stable ID, or whose ID is recorded for several projects, are marked; export their project instead.
 - **All Sessions** includes all local sessions detected for the selected source.
 - CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by their exact ID.
 

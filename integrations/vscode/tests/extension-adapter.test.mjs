@@ -2873,26 +2873,44 @@ for (const allow of [false, true]) {
 }
 
 {
-  // Single Sessions… lists sessions newest first and exports only the chosen ones.
+  // Single Sessions… lists sessions newest first, keeps look-alike entries
+  // apart, refuses entries without a usable key and exports only the chosen ones.
   const corePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "bin", "export-codex-project-chats.mjs");
   const codexCore = await import(pathToFileURL(corePath).href);
-  const home = path.join(temp, "single-session-codex-home");
-  const sessionsDir = path.join(home, "sessions", "2026", "09", "01");
-  await fsp.mkdir(sessionsDir, { recursive: true });
-  for (const [i, id] of ["single-a", "single-b"].entries()) {
-    const at = `2026-09-0${i + 1}T10:00:00.000Z`;
+  const otherWorkspace = path.join(temp, "single-session-other-workspace");
+  async function writeCodexSession(home, name, id, cwd, at) {
+    const dir = path.join(home, "sessions", "2026", "09", "01");
+    await fsp.mkdir(dir, { recursive: true });
+    const meta = { cwd, timestamp: at };
+    if (id) meta.id = id;
     const rows = [
-      { type: "session_meta", timestamp: at, payload: { id, cwd: oneWorkspace, timestamp: at } },
+      { type: "session_meta", timestamp: at, payload: meta },
       { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Synthetic." }] } },
     ];
-    await fsp.writeFile(path.join(sessionsDir, `rollout-${id}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    await fsp.writeFile(path.join(dir, name), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
   }
-  await fsp.writeFile(path.join(home, "session_index.jsonl"), JSON.stringify({ id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" }) + "\n");
-  async function runCodex(onPick) {
+  const home = path.join(temp, "single-session-codex-home");
+  const sessionsDir = path.join(home, "sessions", "2026", "09", "01");
+  const twinA = "0c0c0c0c-1111-4111-8111-000000000001";
+  const twinB = "0c0c0c0c-1111-4111-8111-000000000002";
+  await writeCodexSession(home, "rollout-single-a.jsonl", "single-a", oneWorkspace, "2026-09-01T10:00:00.000Z");
+  await writeCodexSession(home, "rollout-single-b.jsonl", "single-b", oneWorkspace, "2026-09-02T10:00:00.000Z");
+  await writeCodexSession(home, "rollout-twin-a.jsonl", twinA, oneWorkspace, "2026-08-15T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-twin-b.jsonl", twinB, oneWorkspace, "2026-08-15T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-keyless.jsonl", "", oneWorkspace, "2026-08-10T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-shared-1.jsonl", "shared-id", oneWorkspace, "2026-08-05T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-shared-2.jsonl", "shared-id", otherWorkspace, "2026-08-05T09:30:00.000Z");
+  await fsp.writeFile(path.join(home, "session_index.jsonl"), [
+    { id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" },
+    { id: "single-b", thread_name: "Hidden ‮ turn", updated_at: "" },
+    { id: twinA, thread_name: "Same title", updated_at: "" },
+    { id: twinB, thread_name: "Same title", updated_at: "" },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  async function runCodex(onPick, codexHome = home) {
     let shown;
     const results = [];
     const fake = createFakeVscode({
-      config: { codexHome: home, outputDirectory: path.join(temp, "single-session-codex-output") }, workspaceFolders: [folder(oneWorkspace)],
+      config: { codexHome, outputDirectory: path.join(temp, "single-session-codex-output") }, workspaceFolders: [folder(oneWorkspace)],
       quickPickSelector(items, options) {
         if (options?.placeHolder === "Choose a conversation source") return items.find(item => item.source === "codex");
         if (options?.placeHolder === "Choose what to export") return items.find(item => item.scope === "sessions");
@@ -2913,68 +2931,127 @@ for (const allow of [false, true]) {
     const outcome = await fake.registered.get(COMMANDS.exportMenu)().catch(error => error);
     return { shown, results, fake, outcome };
   }
+  const bySession = (items, id) => items.find(item => item.session.sessionId === id);
 
-  const picked = await runCodex(items => [items.find(item => item.session.sessionId === "single-a")]);
+  const picked = await runCodex(items => [bySession(items, "single-a")]);
   assert.equal(picked.shown.options.title, "Choose Codex sessions");
-  assert.deepEqual(picked.shown.items.map(item => item.session.sessionId), ["single-b", "single-a"], "sessions are listed newest first");
-  const titled = picked.shown.items[1];
+  assert.deepEqual(picked.shown.items.slice(0, 2).map(item => item.session.sessionId), ["single-b", "single-a"], "sessions are listed newest first");
+  const titled = bySession(picked.shown.items, "single-a");
   assert.equal([...titled.label].length, 120, "long titles are shortened for display");
   assert.ok(titled.label.startsWith("First chat xxx") && titled.label.endsWith("…"), "line breaks in titles become spaces");
-  assert.equal(picked.shown.items[0].label, "Untitled session");
+  assert.equal(bySession(picked.shown.items, "single-b").label, "Hidden \\u202e turn", "direction controls are made visible");
   assert.equal(titled.detail, oneWorkspace);
-  assert.ok(titled.description.startsWith("2026-09-01 · "));
+  assert.equal(titled.description, `2026-09-01 10:00 UTC · ${path.basename(oneWorkspace)} · single-a`);
   assert.equal(picked.results.length, 1);
   assert.equal(picked.results[0].exportedSessionCount, 1);
+
+  const [twinItemA, twinItemB] = [bySession(picked.shown.items, twinA), bySession(picked.shown.items, twinB)];
+  assert.equal(twinItemA.label, twinItemB.label, "same title");
+  assert.notEqual(twinItemA.description, twinItemB.description, "same date, folder and title stay distinguishable");
+  assert.ok(twinItemA.description.endsWith(` · ${twinA}`), "the short ID grows until it differs");
+  const keylessItem = picked.shown.items.find(item => !item.session.selectable);
+  assert.ok(keylessItem.description.endsWith(" · no ID · no stable ID"));
+  const sharedItems = picked.shown.items.filter(item => item.session.sessionId === "shared-id");
+  assert.equal(sharedItems.length, 1, "a shared ID is one inventory entry");
+  assert.ok(sharedItems[0].description.endsWith(" · shared-i · ID in 2 projects"), "eight characters are enough when no other ID shares them");
+
+  const twin = await runCodex(items => [bySession(items, twinB)]);
+  assert.deepEqual(twin.results[0].rows.map(row => row.session_id), [twinB], "the choice binds to the original entry");
+
+  for (const pick of [items => [items.find(item => !item.session.selectable)], items => [bySession(items, "shared-id"), bySession(items, "single-a")]]) {
+    const refused = await runCodex(pick);
+    assert.equal(refused.results.length, 0, "entries that cannot be selected on their own export nothing");
+    assert.ok(refused.fake.messages.some(message => message.type === "warning" && message.message.includes("Export its project instead")));
+  }
 
   const cancelled = await runCodex(() => []);
   assert.equal(cancelled.results.length, 0, "an empty choice exports nothing");
 
   const changed = await runCodex(async items => {
     await fsp.appendFile(path.join(sessionsDir, "rollout-single-b.jsonl"), JSON.stringify({ type: "event_msg", timestamp: "2026-09-02T11:00:00.000Z", payload: { type: "agent_message", message: "Later." } }) + "\n");
-    return [items.find(item => item.session.sessionId === "single-b")];
+    return [bySession(items, "single-b")];
   });
   assert.equal(changed.results.length, 0, "a session that changed after the choice is not exported");
   assert.equal(changed.outcome?.code, "RECORDED_PROJECT_INVENTORY_CHANGED");
 
+  // Display limits are checked before anything is formatted, per entry and in total.
+  const longPathHome = path.join(temp, "single-session-long-path");
+  await writeCodexSession(longPathHome, "rollout-long.jsonl", "long-path", path.join(oneWorkspace, "\u0001".repeat(6000)), "2026-09-01T10:00:00.000Z");
+  const manyHome = path.join(temp, "single-session-many");
+  const index = [];
+  for (let i = 0; i < 45; i += 1) {
+    await writeCodexSession(manyHome, `rollout-many-${i}.jsonl`, `many-${i}`, oneWorkspace, "2026-09-01T10:00:00.000Z");
+    index.push(JSON.stringify({ id: `many-${i}`, thread_name: "\u0007".repeat(5000), updated_at: "" }));
+  }
+  await fsp.writeFile(path.join(manyHome, "session_index.jsonl"), index.join("\n") + "\n");
+  for (const codexHome of [longPathHome, manyHome]) {
+    const limited = await runCodex(() => { throw new Error("the picker must not open"); }, codexHome);
+    assert.equal(limited.shown, undefined);
+    assert.equal(limited.outcome?.code, "SESSION_PICKER_DISPLAY_LIMIT");
+    assert.equal(limited.results.length, 0);
+  }
+
   const claude = await import("../../../lib/claude-code-export.mjs");
   const claudeHome = path.join(temp, "single-session-claude-home");
-  const claudeDir = path.join(claudeHome, "projects", "fixture");
-  await fsp.mkdir(claudeDir, { recursive: true });
   const ids = ["bbbbbbbb-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"];
-  for (const id of ids) {
-    await fsp.writeFile(path.join(claudeDir, id + ".jsonl"), JSON.stringify({ type: "user", uuid: "u-" + id.slice(-4), cwd: oneWorkspace, sessionId: id, timestamp: "2026-09-01T10:00:00.000Z", message: { role: "user", content: "Prompt " + id.slice(-4) } }) + "\n");
+  const claudeAt = new Date("2026-09-01T10:00:00.000Z");
+  async function writeClaudeSession(dir, id, cwd) {
+    await fsp.mkdir(path.join(claudeHome, "projects", dir), { recursive: true });
+    const file = path.join(claudeHome, "projects", dir, id + ".jsonl");
+    const record = { type: "user", uuid: "u-" + id.slice(-4), sessionId: id, timestamp: claudeAt.toISOString(), message: { role: "user", content: "Prompt same" } };
+    if (cwd) record.cwd = cwd;
+    await fsp.writeFile(file, JSON.stringify(record) + "\n");
+    await fsp.utimes(file, claudeAt, claudeAt);
   }
+  await writeClaudeSession("fixture", ids[0], oneWorkspace);
+  await writeClaudeSession("fixture", ids[1], oneWorkspace);
+  await writeClaudeSession("fixture-copy", ids[1], oneWorkspace);
+  await writeClaudeSession("fixture-none", "cccccccc-3333-4333-8333-333333333333", "");
   const claudeOutput = path.join(temp, "single-session-claude-output");
   await fsp.mkdir(claudeOutput);
-  let claudeItems;
-  let claudeOptions;
-  let claudeResult;
-  const claudeFake = createFakeVscode({
-    config: { claudeHome, outputDirectory: claudeOutput }, workspaceFolders: [folder(oneWorkspace)],
-    quickPickSelector(items, options) {
-      if (options?.placeHolder === "Choose a conversation source") return items.find(item => item.source === "claude-code");
-      if (options?.placeHolder === "Choose what to export") return items.find(item => item.scope === "sessions");
-      if (options?.canPickMany) {
-        claudeItems = items;
-        return [items.find(item => item.session.sessionId === ids[1])];
-      }
-      return items[0];
-    },
-  });
-  const claudeAdapter = createExtensionAdapterCore(claudeFake.vscode, { loadExporter: async () => ({ ...claude, async exportClaudeCodeArchive(options) {
-    claudeOptions = options;
-    claudeResult = await claude.exportClaudeCodeArchive(options);
-    return claudeResult;
-  } }) });
-  const claudeContext = createContext(temp);
-  await claudeAdapter.activate(claudeContext);
-  await claudeFake.registered.get(COMMANDS.exportMenu)();
-  assert.equal(claudeItems.length, 2);
-  assert.ok(claudeItems.find(item => item.session.sessionId === ids[1]).label.includes("Prompt 2222"));
-  assert.equal(claudeOptions.scope, "sessions");
-  assert.deepEqual(claudeOptions.sessionIds, [ids[1]]);
-  assert.match(claudeOptions.expectedSessionBindings[ids[1]], /^[0-9a-f]{64}$/);
-  assert.equal(claudeResult.exportedSessionCount, 1);
+  async function runClaude(onPick) {
+    let items;
+    let options;
+    let result;
+    const fake = createFakeVscode({
+      config: { claudeHome, outputDirectory: claudeOutput }, workspaceFolders: [folder(oneWorkspace)],
+      quickPickSelector(shownItems, shownOptions) {
+        if (shownOptions?.placeHolder === "Choose a conversation source") return shownItems.find(item => item.source === "claude-code");
+        if (shownOptions?.placeHolder === "Choose what to export") return shownItems.find(item => item.scope === "sessions");
+        if (shownOptions?.canPickMany) {
+          items = shownItems;
+          return onPick(shownItems);
+        }
+        return shownItems[0];
+      },
+    });
+    const adapter = createExtensionAdapterCore(fake.vscode, { loadExporter: async () => ({ ...claude, async exportClaudeCodeArchive(exportOptions) {
+      options = exportOptions;
+      result = await claude.exportClaudeCodeArchive(exportOptions);
+      return result;
+    } }) });
+    await adapter.activate(createContext(temp));
+    await fake.registered.get(COMMANDS.exportMenu)();
+    return { items, options, result };
+  }
+  const copyKey = `fixture-copy/${ids[1]}`;
+  const claudeRun = await runClaude(items => [items.find(item => item.session.selectionKey === copyKey)]);
+  assert.equal(claudeRun.items.length, 4, "one entry per transcript");
+  const [first, second] = [ids[0], `fixture/${ids[1]}`].map(key => claudeRun.items.find(item => item.session.selectionKey === key));
+  assert.equal(first.label, second.label);
+  assert.equal(first.description, `2026-09-01 10:00 UTC · ${path.basename(oneWorkspace)} · bbbbbbbb-1`, "the short ID grows past a shared prefix");
+  assert.equal(second.description, `2026-09-01 10:00 UTC · ${path.basename(oneWorkspace)} · bbbbbbbb-2 · ID in several project folders`);
+  assert.equal(second.detail, `${oneWorkspace} · project folder fixture`, "copies of one ID differ by project folder");
+  const unrouted = claudeRun.items.find(item => item.session.projectStorageDir === "fixture-none");
+  assert.equal(unrouted.label, "Untitled session");
+  assert.equal(unrouted.detail, "No recorded working directory · project folder fixture-none");
+  assert.equal(claudeRun.options.scope, "sessions");
+  assert.deepEqual(claudeRun.options.sessionIds, [copyKey], "the choice binds to the original entry");
+  assert.deepEqual(Object.keys(claudeRun.options.expectedSessionBindings), [copyKey]);
+  assert.match(claudeRun.options.expectedSessionBindings[copyKey], /^[0-9a-f]{64}$/);
+  assert.equal(claudeRun.result.exportedSessionCount, 1);
+  const unroutedRun = await runClaude(items => [items.find(item => item.session.projectStorageDir === "fixture-none")]);
+  assert.equal(unroutedRun.result.exportedSessionCount, 1, "a session without a working directory can be exported");
 }
 
 const after = await fsp.readFile(sourceFile, "utf8");
