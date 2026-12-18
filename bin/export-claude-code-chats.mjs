@@ -18,12 +18,14 @@ export function parseClaudeCodeArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) throw usageError(`Unexpected argument: ${token}`);
-    const name = token.slice(2);
+    // Only --session takes the = form: a selection key can itself start with --.
+    const joined = token.startsWith("--session=");
+    const name = joined ? "session" : token.slice(2);
     if (FLAG_OPTIONS.has(name)) { args[name] = true; continue; }
     if (!VALUE_OPTIONS.has(name)) throw usageError(`Unknown option: ${token}`);
-    const value = argv[index + 1];
-    if (value === undefined || value.startsWith("--")) throw usageError(`Missing value for ${token}`);
-    index += 1;
+    const value = joined ? token.slice("--session=".length) : argv[index + 1];
+    if (value === undefined || (!joined && value.startsWith("--"))) throw usageError(`Missing value for ${token}${name === "session" ? ". For a key that starts with --, use --session=<key>" : ""}`);
+    if (!joined) index += 1;
     if (name === "format") args.format.push(...value.split(","));
     else if (name === "session") {
       if (!isValidClaudeSelectionKey(value)) throw usageError("--session needs a session ID as --list-sessions prints it.");
@@ -32,7 +34,8 @@ export function parseClaudeCodeArgs(argv) {
   }
   if ([args.all, args.project, args.session.length].filter(Boolean).length > 1) throw usageError("Choose only one of --all, --project or --session.");
   if (args.session.length && (args.list || args["list-sessions"])) throw usageError("--session exports sessions and cannot be combined with --list or --list-sessions.");
-  if (args["list-sessions"] && (args.list || args.all || args.project)) throw usageError("--list-sessions cannot be combined with --list, --all or --project.");
+  if (args["list-sessions"] && args.list) throw usageError("Choose only one of --list or --list-sessions.");
+  if ((args.list || args["list-sessions"]) && (args.all || args.project)) throw usageError("--list and --list-sessions show everything and cannot be combined with --all or --project.");
   return args;
 }
 
@@ -62,7 +65,7 @@ export function formatSessionLine(session) {
   const where = session.cwd
     ? displayField(session.cwd, (char, index) => index === 0 && char === "(")
     : `(unknown) ${displayField(session.projectStorageDir)}`;
-  return [displayField(session.selectionKey), displayField(session.updatedAt), where, displayField(session.title || "(untitled)")].join("\t");
+  return [session.selectable ? displayField(session.selectionKey) : `(no usable key) ${displayField(session.sessionId)}`, displayField(session.updatedAt), where, displayField(session.title || "(untitled)")].join("\t");
 }
 
 // A --project value crosses the process boundary as an argument. On the way,
@@ -93,14 +96,15 @@ Usage:
   node bin/export-claude-code-chats.mjs --all --out <dir> [options]
   node bin/export-claude-code-chats.mjs --project <recorded working directory> --out <dir> [options]
   node bin/export-claude-code-chats.mjs --list-sessions [--claude-home <dir>]
-  node bin/export-claude-code-chats.mjs --session <session ID> --out <dir> [options]
+  node bin/export-claude-code-chats.mjs --session <selection key> --out <dir> [options]
 
 Options:
   --claude-home <dir>     Claude Code home. Default: CLAUDE_CONFIG_DIR or ~/.claude
   --out <dir>             Output folder (required for exports)
   --profile <name>        complete (default, includes Raw JSONL) or readable
   --format <docx|pdf>     Add Word and/or PDF reading views; repeat or comma-separate
-  --session <id>          Export one session by its ID from --list-sessions; repeat for more
+  --session <key>         Export one session by its selection key from --list-sessions; repeat for more.
+                          Write --session=<key> for a key that starts with two hyphens
   --include-tools         Show tool calls and tool results in reading views
   --no-redact-markdown    Do not mask token-shaped secrets in reading views
   --json                  Print one JSON result object

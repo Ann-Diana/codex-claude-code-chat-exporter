@@ -2,7 +2,7 @@
 
 Export your local OpenAI Codex and Claude Code conversations to Markdown, HTML, editable Word documents and searchable PDFs.
 
-Choose your current workspace, a previous project or all local sessions. Keep the results for project documentation, review or handoff.
+Choose your current workspace, a previous project, single chats or all local sessions. Keep the results for project documentation, review or handoff.
 
 **Free and open source. No telemetry or cloud conversion. No separate Node.js installation required.** Original session data remains unchanged.
 
@@ -63,7 +63,7 @@ If the base path is occupied by a file or a file conflict occurs inside a runnin
 
 - **Current Workspace** matches the open local folder against stored `cwd` metadata by exact path identity. It does not inspect arbitrary workspace files or fall back to fuzzy matching.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an exact recorded path from the chosen source even when the former folder no longer exists. Claude Code history shows the chat title for a single session when available, or the folder name and count for several. Search any part of the path or hover over the info icon to read it.
-- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Search, select one or more and export only those, for example to share one conversation. Marked sessions cannot be exported on their own; export their project instead.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Search, select one or more and export only those, for example to share one conversation. Codex sessions marked “no usable ID” can only be exported with their project; those marked as conflicting cannot be exported. Claude Code copies marked “ID in several project folders” can each be chosen; the entry shows the folder.
 - **All Sessions** includes the selected source’s local sessions, including active and archived sessions for Codex. Claude Code project selection uses the first working directory found within the routing limit; All Sessions also includes unrouted transcripts.
 
 ### Profiles and formats

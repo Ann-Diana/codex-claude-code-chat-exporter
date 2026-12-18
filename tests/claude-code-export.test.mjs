@@ -2273,9 +2273,41 @@ test("the Claude Code CLI lists sessions and exports one by --session", async ()
     await execute(process.execPath, [cli, "--session", shared.selectionKey, "--session", REWIND_SESSION_ID, "--session", REWIND_SESSION_ID, "--claude-home", home, "--out", out]);
     assert.equal(JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions.length, 2);
     for (const args of [["--session"], ["--all", "--session", REWIND_SESSION_ID], ["--project", ALPHA_CWD, "--session", REWIND_SESSION_ID], ["--session", "a/b/c"],
-      ["--list-sessions", "--session", REWIND_SESSION_ID], ["--list", "--session", REWIND_SESSION_ID], ["--list-sessions", "--all"], ["--list-sessions", "--list"]]) {
+      ["--list-sessions", "--session", REWIND_SESSION_ID], ["--list", "--session", REWIND_SESSION_ID], ["--list-sessions", "--all"], ["--list-sessions", "--list"],
+      ["--all", "--list"], ["--list", "--project", ALPHA_CWD], ["--session", "--list"], ["--session="], ["--project=x", "--all"]]) {
       await assert.rejects(execute(process.execPath, [cli, ...args]), error => error.code === 2, args.join(" "));
     }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code keys that start with hyphens work as --session=<key>, and unusable folder names are marked", async () => {
+  const root = await tempRoot("claude-session-keys-");
+  try {
+    const home = path.join(root, "home");
+    const id = "a4444444-4444-4444-8444-444444444444";
+    const odd = "-work-\u202eodd";
+    for (const dir of ["--local-project", "-work-alpha", odd]) {
+      await writeJsonl(path.join(home, "projects", dir, `${id}.jsonl`), [{ type: "user", uuid: "u", sessionId: id, cwd: ALPHA_CWD, timestamp: "2026-09-01T10:00:00.000Z", message: { role: "user", content: `Prompt ${dir.length}` } }]);
+    }
+    const cli = path.resolve("bin/export-claude-code-chats.mjs");
+    const run = args => execute(process.execPath, [cli, ...args, "--claude-home", home]);
+    const key = `--local-project/${id}`;
+    const sessions = JSON.parse((await run(["--list-sessions", "--json"])).stdout).sessions;
+    const byFolder = Object.fromEntries(sessions.map(session => [session.projectStorageDir, session]));
+    assert.deepEqual([byFolder["--local-project"].selectionKey, byFolder["--local-project"].selectable], [key, true]);
+    assert.deepEqual([byFolder[odd].selectionKey, byFolder[odd].selectable], ["", false]);
+    const lines = (await run(["--list-sessions"])).stdout.split(/\r?\n/);
+    assert.ok(lines.some(line => line.startsWith(`${key}\t`)));
+    assert.ok(lines.some(line => line.startsWith(`(no usable key) ${id}\t`)));
+    const out = path.join(root, "joined");
+    await run([`--session=${key}`, "--out", out]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions.length, 1);
+    await assert.rejects(run(["--session", key, "--out", path.join(root, "separate")]), error => error.code === 2 && error.stderr.includes("--session=<key>"));
+    const direct = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "api"), scope: "sessions", sessionIds: [key] });
+    assert.equal(direct.exportedSessionCount, 1);
+    await assert.rejects(exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "odd"), scope: "sessions", sessionIds: [`${odd}/${id}`] }), { code: "INVALID_SESSION_SELECTION" });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

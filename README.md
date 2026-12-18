@@ -189,9 +189,9 @@ DOCX and PDF may have different page counts because their layout engines differ.
 
 - **Current Workspace** uses exact stored-path identity for the local VS Code workspace.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an original recorded path for either source. The Codex picker also shows spelling variants, counts, source bytes and date range.
-- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Choose one or more; only those are exported. Sessions without a stable ID, or whose ID is recorded for several projects, are marked; export their project instead.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Choose one or more; only those are exported. Codex sessions without a usable ID, or with conflicting source files for one ID, are marked and cannot be exported on their own. Claude Code copies of one ID in several project folders are separate entries; choose the one you need.
 - **All Sessions** includes all local sessions detected for the selected source.
-- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by their exact ID.
+- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by the exact key from `--list-sessions`; write `--session=<id>` if it starts with `--`.
 
 `pathStyle` is a path and filename presentation setting, not an export profile. The default short style uses names such as `md/p001-project/s0001.md`. The readable style uses longer timestamp and title-based names through `--readable-paths` or the VS Code **Path Style** setting.
 

@@ -1095,6 +1095,27 @@ test("single-session export keeps the consent rule for history from another proj
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 });
 
+test("history segments of one thread stay one selectable session", async () => {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "session-segments-")));
+  try {
+    const root = path.join(temp, "home");
+    const first = "2026-09-01T10:00:00.000Z";
+    const second = "2026-09-01T11:00:00.000Z";
+    const parent = [sessionMeta(PARENT_ID, PROJECT_PARENT, first), assistant(1, "First segment", first)];
+    await writeRollout(root, "active", first, PARENT_ID, parent);
+    await writeRollout(root, "active", second, PARENT_ID, [
+      sessionMeta(PARENT_ID, PROJECT_PARENT, second, { history_base: prefixBoundary(parent).historyBase }, 2),
+      assistant(3, "Second segment", second),
+    ], CHILD_ID);
+    let seen;
+    const result = await exportArchive({ codexHome: root, scope: "sessions", outputDirectory: path.join(temp, "out"), onSelectSessions: ({ sessions }) => { seen = sessions; return sessions.map(session => session.selectionKey); } });
+    assert.deepEqual(seen.map(session => [session.selectionKey, session.selectable, session.unresolved]), [[PARENT_ID, true, false]]);
+    assert.equal(result.exportedSessionCount, 1);
+    const { markdown } = await transcriptText(result.outputDirectory);
+    assert.ok(markdown.includes("First segment") && markdown.includes("Second segment"));
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
 test("compressed discovery caps OS bytes including read-ahead and limits frames before project routing", { skip: !zstdCompress }, async t => {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "discovery-budget-")));
   try {

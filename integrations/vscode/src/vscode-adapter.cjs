@@ -199,8 +199,9 @@ function createExtensionAdapter(vscode, injected = {}) {
       });
       const show = value => exporter.displayField(value, character => character === "$" || character === "\uFFFD");
       const entries = sessions.map(session => ({
-        ...session, date: session.updatedAt, usable: true,
-        marker: session.ambiguous ? "ID in several project folders" : "",
+        ...session, date: session.updatedAt, usable: session.selectable,
+        marker: !session.selectable ? "no usable ID" : (session.ambiguous ? "ID in several project folders" : ""),
+        refusal: "Export its project instead.",
       }));
       const chosen = await chooseSessions(entries, "Claude Code", show);
       if (!chosen) return null;
@@ -324,8 +325,10 @@ function createExtensionAdapter(vscode, injected = {}) {
     if (scope === "sessions") {
       if (!Array.isArray(inventory.sessions)) throw createAdapterError("PACKAGED_EXPORTER_API_MISSING", "The packaged exporter cannot list single sessions.");
       const entries = inventory.sessions.map(session => ({
-        ...session, date: session.startedAt, usable: session.selectable && !session.ambiguous,
-        marker: !session.selectable ? "no stable ID" : (session.ambiguous ? `ID in ${session.projectCount} projects` : ""),
+        ...session, date: session.startedAt, usable: session.selectable,
+        marker: session.ambiguous ? `ID in ${session.projectCount} projects` : session.unresolved ? "conflicting source files" : session.selectable ? "" : "no usable ID",
+        // Conflicting sources also stop every project export that includes them.
+        refusal: session.ambiguous || session.unresolved ? "Its source files share one ID but cannot be joined." : "Export its project instead.",
       }));
       const chosen = await chooseSessions(entries, "Codex", displayRecordedPath);
       return chosen ? { exporter, codexHome, scopeOptions: { scope: "sessions", selectedSessions: chosen } } : null;
@@ -404,7 +407,8 @@ function createExtensionAdapter(vscode, injected = {}) {
       const cwd = typeof session.cwd === "string" ? session.cwd : "";
       const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
       const title = show(shortenDisplayTitle(session.title));
-      const parts = [formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder", shownIds[index] ? show(shortIds[index]) : "no ID"];
+      const parts = [formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"];
+      if (shownIds[index]) parts.push(show(shortIds[index]));
       if (session.marker) parts.push(session.marker);
       const storage = session.projectStorageDir && (!cwd || session.ambiguous) ? ` · project folder ${show(session.projectStorageDir)}` : "";
       return {
@@ -424,7 +428,7 @@ function createExtensionAdapter(vscode, injected = {}) {
     if (!Array.isArray(picked) || !picked.length || !picked.every(item => items.includes(item))) return null;
     const unusable = picked.filter(item => !item.session.usable);
     if (unusable.length) {
-      await vscode.window.showWarningMessage(`${unusable.length === 1 ? "One selected session" : `${unusable.length} selected sessions`} cannot be exported on its own (${unusable[0].session.marker}). Export its project instead.`);
+      await vscode.window.showWarningMessage(`${unusable.length === 1 ? "One selected session cannot be exported on its own" : `${unusable.length} selected sessions cannot be exported on their own`} (${unusable[0].session.marker}). ${unusable[0].session.refusal}`);
       return null;
     }
     writeDiagnostic("sessions_selected", { session_count: picked.length });
@@ -683,7 +687,7 @@ function createExtensionAdapter(vscode, injected = {}) {
       options.onSelectSessions = ({ sessions }) => {
         const unchanged = expectedSessions.every(expected => {
           const current = sessions.find(session => session.selectable && session.selectionKey === expected.selectionKey);
-          return current && !current.ambiguous && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
+          return current && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
         });
         if (!unchanged) throw createAdapterError("RECORDED_PROJECT_INVENTORY_CHANGED", "The selected sessions changed before export started. Review the session selection again.");
         return expectedSessions.map(session => session.selectionKey);

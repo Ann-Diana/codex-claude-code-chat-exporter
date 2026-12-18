@@ -2900,6 +2900,8 @@ for (const allow of [false, true]) {
   await writeCodexSession(home, "rollout-keyless.jsonl", "", oneWorkspace, "2026-08-10T09:30:00.000Z");
   await writeCodexSession(home, "rollout-shared-1.jsonl", "shared-id", oneWorkspace, "2026-08-05T09:30:00.000Z");
   await writeCodexSession(home, "rollout-shared-2.jsonl", "shared-id", otherWorkspace, "2026-08-05T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-conflict-1.jsonl", "conflict-id", "", "2026-08-04T09:30:00.000Z");
+  await writeCodexSession(home, "rollout-conflict-2.jsonl", "conflict-id", "", "2026-08-04T09:31:00.000Z");
   await fsp.writeFile(path.join(home, "session_index.jsonl"), [
     { id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" },
     { id: "single-b", thread_name: "Hidden ‮ turn", updated_at: "" },
@@ -2950,7 +2952,7 @@ for (const allow of [false, true]) {
   assert.notEqual(twinItemA.description, twinItemB.description, "same date, folder and title stay distinguishable");
   assert.ok(twinItemA.description.endsWith(` · ${twinA}`), "the short ID grows until it differs");
   const keylessItem = picked.shown.items.find(item => !item.session.selectable);
-  assert.ok(keylessItem.description.endsWith(" · no ID · no stable ID"));
+  assert.ok(keylessItem.description.endsWith(` · ${path.basename(oneWorkspace)} · no usable ID`));
   const sharedItems = picked.shown.items.filter(item => item.session.sessionId === "shared-id");
   assert.equal(sharedItems.length, 1, "a shared ID is one inventory entry");
   assert.ok(sharedItems[0].description.endsWith(" · shared-i · ID in 2 projects"), "eight characters are enough when no other ID shares them");
@@ -2958,10 +2960,16 @@ for (const allow of [false, true]) {
   const twin = await runCodex(items => [bySession(items, twinB)]);
   assert.deepEqual(twin.results[0].rows.map(row => row.session_id), [twinB], "the choice binds to the original entry");
 
-  for (const pick of [items => [items.find(item => !item.session.selectable)], items => [bySession(items, "shared-id"), bySession(items, "single-a")]]) {
+  const conflictItem = bySession(picked.shown.items, "conflict-id");
+  assert.ok(conflictItem.description.endsWith(" · conflict · conflicting source files"), "known source conflicts are marked before the choice");
+  for (const [pick, advice] of [
+    [items => [items.find(item => !item.session.selectionKey)], "Export its project instead."],
+    [items => [bySession(items, "shared-id"), bySession(items, "single-a")], "cannot be joined"],
+    [items => [bySession(items, "conflict-id")], "cannot be joined"],
+  ]) {
     const refused = await runCodex(pick);
     assert.equal(refused.results.length, 0, "entries that cannot be selected on their own export nothing");
-    assert.ok(refused.fake.messages.some(message => message.type === "warning" && message.message.includes("Export its project instead")));
+    assert.ok(refused.fake.messages.some(message => message.type === "warning" && message.message.includes(advice)));
   }
 
   const cancelled = await runCodex(() => []);

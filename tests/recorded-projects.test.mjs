@@ -654,6 +654,9 @@ test("single-session selection fails closed on contradictions, cancellation, unk
       { scope: "sessions" },
       { scope: "sessions", sessionIds: [] },
       { scope: "sessions", sessionIds: ["bad\nid"] },
+      ...[{ sessionIds: ["synthetic-1"] }, { onSelectSessions: pick }].flatMap(selection => [
+        { workspacePath: oldPath }, { projectFilter: "synthetic" }, { recordedProjectPath: oldPath }, { onSelectRecordedProject: () => oldPath },
+      ].map(project => ({ scope: "sessions", ...selection, ...project }))),
     ];
     for (const [i, options] of contradictions.entries()) {
       const outputDirectory = path.join(temp, `contradiction-${i}`);
@@ -693,7 +696,7 @@ test("listed session keys work unchanged in --session, and sessions without a st
     assert.ok(sessionLines.some(line => line.includes("odd\\u000apath\\u202e")), "control characters in paths are made visible");
     assert.match(text, /\| first-record-id \| rollout-first-record\.jsonl/);
     assert.match(text, /not selectable with --session\) \| rollout-no-id\.jsonl/);
-    assert.match(text, /late-record-id \(no stable ID: not selectable with --session\) \| rollout-late-id\.jsonl/);
+    assert.match(text, /late-record-id \(no usable ID: not selectable with --session\) \| rollout-late-id\.jsonl/);
 
     for (const key of [uuid, "first-record-id"]) {
       const out = path.join(temp, `out-${key}`);
@@ -735,4 +738,138 @@ test("a session ID recorded for two projects is marked and refused instead of ch
     await assert.rejects(() => exportArchive({ codexHome, outputDirectory: path.join(temp, "picker"), scope: "sessions", onSelectSessions: ({ sessions }) => { seen = sessions; return ["shared-id"]; } }), { code: "AMBIGUOUS_SESSION_ID" });
     assert.deepEqual(seen.map(session => [session.ambiguous, session.projectCount, session.sourceCount]), [[true, 2, 2]]);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+function sessionRows(id, cwd, text, { laterCwd, at = "2026-08-01T10:00:00Z", extra = {} } = {}) {
+  return [
+    { type: "session_meta", timestamp: at, payload: { ...(id === undefined ? {} : { id }), ...(cwd ? { cwd } : {}), timestamp: at, ...extra } },
+    ...(laterCwd ? [{ type: "turn_context", timestamp: at, payload: { cwd: laterCwd } }] : []),
+    { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } },
+  ];
+}
+
+async function sessionHome(files) {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "session-review-")));
+  const codexHome = path.join(temp, "source");
+  for (const [name, rows] of Object.entries(files)) {
+    const file = path.join(codexHome, "sessions", name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  }
+  const cli = args => execute(process.execPath, [CLI, "--codex-home", codexHome, ...args]);
+  return {
+    temp, codexHome, cli,
+    listed: async () => Object.fromEntries(JSON.parse((await cli(["--list-sessions", "--report-format", "json"])).stdout).sessions.map(session => [session.source_filename, session])),
+    text: async () => (await cli(["--list-sessions"])).stdout,
+    inventory: async () => {
+      let seen;
+      await assert.rejects(() => exportArchive({ codexHome, outputDirectory: path.join(temp, "inventory"), scope: "sessions", onSelectSessions: ({ sessions }) => { seen = sessions; return null; } }), { code: "EXPORT_CANCELLED" });
+      return seen;
+    },
+    cleanup: () => fs.rm(temp, { recursive: true, force: true }),
+  };
+}
+
+test("session exports accept unset project options, and the CLI refuses list modes with an export selection", async () => {
+  const home = await sessionHome({ "rollout-a.jsonl": sessionRows("session-a", oldPath, "A."), "rollout-b.jsonl": sessionRows("session-b", renamedPath, "B.") });
+  try {
+    const unset = { workspacePath: undefined, projectFilter: undefined, recordedProjectPath: undefined, onSelectRecordedProject: undefined };
+    for (const [name, selection] of [["ids", { sessionIds: ["session-a"] }], ["callback", { onSelectSessions: () => ["session-a"] }]]) {
+      const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, name), scope: "sessions", ...selection, ...unset });
+      assert.deepEqual(result.rows.map(row => row.session_id), ["session-a"]);
+    }
+    const out = path.join(home.temp, "never");
+    const exports = [["--all"], ["--project", "synthetic"], ["--recorded-project", renamedPath], ["--session", "session-a"], ["--session=session-a"]];
+    const conflicts = [["--list"], ["--list-sessions"], ["--list-sessions", "--list"]].flatMap(list => exports.flatMap(selection => [[...list, ...selection], [...selection, ...list]]));
+    await Promise.all(conflicts.map(args => assert.rejects(() => home.cli([...args, "--out", out]), e => e.code === 2 && e.stdout === "", args.join(" "))));
+    await assert.rejects(fs.stat(out), { code: "ENOENT" });
+    const json = JSON.parse((await home.cli(["--report-format", "json", "--no-archived", "--list-sessions"])).stdout);
+    assert.equal(json.sessions.length, 2, "output and source options stay valid");
+  } finally { await home.cleanup(); }
+});
+
+test("list, picker and --session share one key rule", async () => {
+  const limit = "k".repeat(256);
+  const usable = { "rollout-limit.jsonl": limit, "rollout-space.jsonl": "two words", "rollout-dashes.jsonl": "--demo" };
+  const unusable = { "rollout-trailing.jsonl": "trailing ", "rollout-long.jsonl": "x".repeat(257), "rollout-direction.jsonl": "turn\u202eed", "rollout-c1.jsonl": "next\u0085line", "rollout-surrogate.jsonl": "half\ud800" };
+  const home = await sessionHome(Object.fromEntries(Object.entries({ ...usable, ...unusable }).map(([name, id]) => [name, sessionRows(id, oldPath, name)])));
+  try {
+    const [listed, text, inventory] = await Promise.all([home.listed(), home.text(), home.inventory()]);
+    const line = name => text.split(/\r?\n/).find(entry => entry.startsWith("- [") && entry.endsWith(`| ${name}`));
+    for (const [name, id] of Object.entries(usable)) {
+      assert.equal(listed[name].selection_key, id);
+      assert.equal(listed[name].selectable, true);
+      assert.ok(line(name).includes(` | ${id} | `), name);
+      assert.equal(inventory.find(session => session.sessionId === id).selectable, true);
+      const out = path.join(home.temp, name);
+      await home.cli([`--session=${id}`, "--out", out, "--profile", "readable"]);
+      assert.deepEqual(JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions.map(session => session.session_id), [id]);
+      const direct = await exportArchive({ codexHome: home.codexHome, outputDirectory: `${out}-api`, scope: "sessions", sessionIds: [id] });
+      assert.equal(direct.exportedSessionCount, 1);
+    }
+    for (const [name, id] of Object.entries(unusable)) {
+      assert.equal(listed[name].selection_key, null, name);
+      assert.equal(listed[name].selectable, false);
+      assert.equal(listed[name].session_id, id, "the recorded ID is neither cut nor trimmed");
+      assert.ok(line(name).includes("(no usable ID: not selectable with --session)"), name);
+      const entry = inventory.find(session => session.sessionId === id);
+      assert.deepEqual([entry.selectable, entry.selectionKey], [false, ""]);
+      await assert.rejects(() => exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "refused"), scope: "sessions", sessionIds: [id] }), { code: "INVALID_SESSION_SELECTION" });
+    }
+    await assert.rejects(fs.stat(path.join(home.temp, "refused")), { code: "ENOENT" });
+    for (const args of [["--session", "--demo"], ["--session", "--list"], ["--session="], ["--session= trailing "], ["--project=demo"], ["--out", "--session=--demo"]]) {
+      await assert.rejects(() => home.cli(args), e => e.code === 2, args.join(" "));
+    }
+  } finally { await home.cleanup(); }
+});
+
+test("conflicting source files with one ID are marked in the list and the picker before an export stops", async () => {
+  const copy = sessionRows("copied", oldPath, "Copy.");
+  const home = await sessionHome({
+    "rollout-a.jsonl": sessionRows("conflict", "", "First.", { laterCwd: oldPath }),
+    "rollout-b.jsonl": sessionRows("conflict", "", "Second.", { laterCwd: renamedPath }),
+    "one/rollout-copy.jsonl": copy,
+    "two/rollout-copy.jsonl": copy,
+    // One file records the ID first, another only later: the first one stays selectable.
+    "rollout-first.jsonl": sessionRows("partly-late", oldPath, "Early."),
+    "rollout-second.jsonl": [{ type: "turn_context", timestamp: "2026-08-01T10:00:00Z", payload: { cwd: oldPath } }, ...sessionRows("partly-late", oldPath, "Late.")],
+    "rollout-other.jsonl": sessionRows("other", childPath, "Other."),
+  });
+  try {
+    const [listed, text, inventory] = await Promise.all([home.listed(), home.text(), home.inventory()]);
+    for (const name of ["rollout-a.jsonl", "rollout-b.jsonl"]) {
+      assert.deepEqual([listed[name].selectable, listed[name].ambiguous, listed[name].sources_unresolved], [false, true, true], name);
+    }
+    assert.match(text, /conflict \(ID in 2 projects: not selectable with --session\)/);
+    const entry = inventory.find(session => session.selectionKey === "conflict");
+    assert.deepEqual([entry.selectable, entry.unresolved, entry.sourceCount], [false, true, 2]);
+    await assert.rejects(() => exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "conflict"), scope: "sessions", sessionIds: ["conflict"] }), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" });
+
+    assert.equal(listed["rollout-copy.jsonl"].selectable, true);
+    assert.equal(listed["rollout-first.jsonl"].selectable, true);
+    assert.equal(listed["rollout-second.jsonl"].selectable, false);
+    const selectable = inventory.filter(session => session.selectable).map(session => session.selectionKey).sort();
+    assert.deepEqual(selectable, ["copied", "other", "partly-late"], "confirmed identical copies stay one selectable session");
+    for (const key of selectable) {
+      const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, key), scope: "sessions", sessionIds: [key] });
+      assert.equal(result.exportedSessionCount, 1, key);
+    }
+  } finally { await home.cleanup(); }
+});
+
+test("a conflict within one project is named, and project exports with a shared ID stop as the hint says", async () => {
+  const home = await sessionHome({
+    "rollout-a.jsonl": sessionRows("same-project", oldPath, "First."),
+    "rollout-b.jsonl": sessionRows("same-project", oldPath, "Second."),
+    "rollout-c.jsonl": sessionRows("two-projects", childPath, "Third."),
+    "rollout-d.jsonl": sessionRows("two-projects", renamedPath, "Fourth."),
+  });
+  try {
+    const listed = await home.listed();
+    assert.deepEqual([listed["rollout-a.jsonl"].selectable, listed["rollout-a.jsonl"].ambiguous, listed["rollout-a.jsonl"].sources_unresolved], [false, false, true]);
+    assert.match(await home.text(), /same-project \(conflicting source files: not selectable with --session\)/);
+    for (const recordedProjectPath of [oldPath, childPath]) {
+      await assert.rejects(() => exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "project"), scope: "recorded-project", recordedProjectPath }), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" });
+    }
+  } finally { await home.cleanup(); }
 });
