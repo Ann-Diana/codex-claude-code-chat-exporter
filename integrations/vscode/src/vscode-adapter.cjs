@@ -552,15 +552,16 @@ function createExtensionAdapter(vscode, injected = {}) {
   }
 
   // One open rating prompt per window. Rate and Don't Ask Again end the hint
-  // for this window at once, even when saving that decision fails.
-  const ratingHint = { open: false, doneHere: false };
+  // for this window at once, and Later postpones it at once, even when saving
+  // that decision fails. The next successful update stores the later deadline.
+  const ratingHint = { open: false, doneHere: false, notBefore: 0, completedExports: 0 };
 
   function readRatingHintState(context) {
     const stored = context.globalState.get(STATE_RATING_HINT);
     const count = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
     return {
       completedExports: count(stored?.completedExports, 0),
-      nextPromptAt: count(stored?.nextPromptAt, RATING_HINT.firstAfterExports),
+      nextPromptAt: Math.max(count(stored?.nextPromptAt, RATING_HINT.firstAfterExports), ratingHint.notBefore),
       prompts: count(stored?.prompts, 0),
       done: stored?.done === true,
     };
@@ -575,6 +576,7 @@ function createExtensionAdapter(vscode, injected = {}) {
       if (state.done) return false;
       const next = { ...state, completedExports: state.completedExports + 1 };
       await context.globalState.update(STATE_RATING_HINT, next);
+      ratingHint.completedExports = next.completedExports;
       return next.completedExports >= next.nextPromptAt;
     } catch {
       return false;
@@ -618,7 +620,9 @@ function createExtensionAdapter(vscode, injected = {}) {
         await saveRatingHint(context, current => ({ ...current, done: true }));
       } else {
         // Later, or closed: ask again after ten more successful exports.
-        await saveRatingHint(context, current => ({ ...current, nextPromptAt: current.completedExports + RATING_HINT.repeatAfterExports }));
+        // Reading the state applies notBefore, so saving it stores the deadline.
+        ratingHint.notBefore = ratingHint.completedExports + RATING_HINT.repeatAfterExports;
+        await saveRatingHint(context, current => current);
       }
       if (action === rate) {
         try {

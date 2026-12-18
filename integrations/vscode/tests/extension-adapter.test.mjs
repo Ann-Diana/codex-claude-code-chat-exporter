@@ -3018,6 +3018,38 @@ for (const source of ["codex", "claude-code"]) {
     assert.equal(prompts().length, 2, `${source}: no hint after Rate`);
   }
 
+  for (const [label, action] of [["Later", RATING_HINT.actions.later], ["closing", undefined]]) {
+    for (const failAnswer of [false, true]) {
+      // A late answer postpones by ten exports, even when saving it fails once.
+      const late = deferredAnswer();
+      let failures = 0;
+      const { context, exportOnce, exportTimes, prompts, successes, stored } = await createRatingHarness({
+        source, answers: [late.answer],
+        failRatingPhase: (phase) => failAnswer && phase === "answer" && failures++ === 0,
+      });
+      const shownAfter = [];
+      const step = async () => {
+        const before = prompts().length;
+        await exportOnce();
+        if (prompts().length > before) shownAfter.push(successes().length);
+      };
+      const name = `${source}: ${label}${failAnswer ? " with a failed save" : ""}`;
+      for (let index = 0; index < 13; index += 1) await step();
+      assert.deepEqual(shownAfter, [3], `${name}: one open hint`);
+      late.resolve(action);
+      await settleNotifications();
+      assert.equal(stored().nextPromptAt, failAnswer ? 13 : 23);
+      await step();
+      assert.deepEqual(stored(), { completedExports: 14, nextPromptAt: 23, prompts: 1, done: false }, `${name}: the next update stores the later deadline`);
+      while (successes().length < 33) await step();
+      assert.deepEqual(shownAfter, [3, 23, 33], name);
+      await exportTimes(15);
+      assert.equal(prompts().length, RATING_HINT.maxPrompts, `${name}: at most three hints`);
+      assert.equal(failures > 0, failAnswer);
+      assert.equal(context.globalState.get(STATE_LAST_SUCCESS)?.outputDirectory, outputDirectory);
+    }
+  }
+
   {
     // Only successful exports count.
     const { exportOnce, prompts, successes } = await createRatingHarness({ source });
