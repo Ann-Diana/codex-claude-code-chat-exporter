@@ -25,6 +25,7 @@ import {
   inventoryEntryBytes,
   listClaudeCodeProjects,
   listRoutableClaudeProjects,
+  listRoutableClaudeSessions,
   removeCreatedEmptyOutput,
   renderSessionMessages,
   scanSessionForReading,
@@ -2131,6 +2132,182 @@ test("the CLI refuses a --project value with U+FFFD or an unpaired surrogate bef
       assert.deepEqual(selected.rows.map((row) => row.source_session_id), [ids[key]], key);
     }
     assert.deepEqual(await hashSources(files), before, "sources are unchanged");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code session listing keeps one entry per transcript and marks shared IDs", async () => {
+  const root = await tempRoot("claude-sessions-");
+  try {
+    const home = path.join(root, "home");
+    await writeClaudeCodeFixture(home);
+    // A transcript without a recorded working directory.
+    const unroutedId = "a3333333-3333-4333-8333-333333333333";
+    await writeJsonl(path.join(home, "projects", "-work-unrouted", `${unroutedId}.jsonl`), [{ type: "summary", summary: "no cwd here", leafUuid: "x" }]);
+    const sessions = await listRoutableClaudeSessions({ claudeHome: home });
+    const rewind = sessions.find(session => session.sessionId === REWIND_SESSION_ID);
+    const linear = sessions.filter(session => session.sessionId === LINEAR_SESSION_ID);
+    const unrouted = sessions.find(session => session.sessionId === unroutedId);
+    assert.equal(sessions.length, 4);
+    assert.equal(rewind.selectionKey, REWIND_SESSION_ID);
+    assert.equal(rewind.ambiguous, false);
+    assert.equal(rewind.cwd, ALPHA_CWD);
+    assert.ok(rewind.title.length > 0);
+    assert.match(rewind.binding, /^[0-9a-f]{64}$/);
+    assert.ok(Number.isFinite(Date.parse(rewind.updatedAt)));
+    assert.equal(linear.length, 2, "an ID copied into another project folder is listed once per transcript");
+    assert.ok(linear.every(session => session.ambiguous && session.selectionKey === `${session.projectStorageDir}/${LINEAR_SESSION_ID}`));
+    assert.deepEqual(linear.map(session => session.cwd).sort(), [ALPHA_CWD, BETA_CWD].sort());
+    assert.equal(unrouted.cwd, "");
+    assert.equal(unrouted.title, "");
+    assert.equal(unrouted.selectionKey, unroutedId);
+    assert.equal(unrouted.projectStorageDir, "-work-unrouted");
+
+    const unroutedExport = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "unrouted"), scope: "sessions", sessionIds: [unroutedId] });
+    assert.equal(unroutedExport.exportedSessionCount, 1, "a session without a working directory can be chosen by its key");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code single-session export follows the visible choice exactly", async () => {
+  const root = await tempRoot("claude-session-export-");
+  try {
+    const home = path.join(root, "home");
+    await writeClaudeCodeFixture(home);
+    const sessions = await listRoutableClaudeSessions({ claudeHome: home });
+    const alpha = sessions.find(session => session.sessionId === LINEAR_SESSION_ID && session.cwd === ALPHA_CWD);
+    const rewind = sessions.find(session => session.sessionId === REWIND_SESSION_ID);
+    const absent = async name => assert.rejects(fs.stat(path.join(root, name)), { code: "ENOENT" }, `${name} leaves no output`);
+
+    const one = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "one"), scope: "sessions", sessionIds: [REWIND_SESSION_ID] });
+    assert.equal(one.exportedSessionCount, 1);
+    const manifest = JSON.parse(await fs.readFile(one.manifestPath, "utf8"));
+    assert.deepEqual(manifest.skipped_sources, [], "files outside the chosen sessions are counted, not named");
+    assert.equal(manifest.skipped_sources_outside_selection, 1, "only the set-aside file counts; deselected sessions are not skipped files");
+    assert.equal(manifest.sessions_not_routed, 0);
+
+    const several = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "several"), scope: "sessions",
+      sessionIds: [alpha.selectionKey, REWIND_SESSION_ID], expectedSessionBindings: { [alpha.selectionKey]: alpha.binding, [REWIND_SESSION_ID]: rewind.binding } });
+    assert.equal(several.exportedSessionCount, 2);
+
+    await assert.rejects(exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "ambiguous"), scope: "sessions", sessionIds: [LINEAR_SESSION_ID] }),
+      error => error.code === "AMBIGUOUS_SESSION_ID" && !error.message.includes(ALPHA_CWD) && !error.message.includes(BETA_CWD) && !error.message.includes("-work-"));
+    await absent("ambiguous");
+    await assert.rejects(exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "missing"), scope: "sessions", sessionIds: [REWIND_SESSION_ID, "not-a-session"] }),
+      error => error.code === "NO_SESSION_MATCH" && error.message.includes("not-a-session"));
+    await absent("missing");
+
+    // Session options belong to scope "sessions" only and are checked before any source or output is touched.
+    const contradictions = [
+      { scope: "all", sessionIds: [REWIND_SESSION_ID] },
+      { scope: "all", expectedSessionBindings: { [REWIND_SESSION_ID]: rewind.binding } },
+      { scope: "project", project: ALPHA_CWD, sessionIds: [REWIND_SESSION_ID] },
+      { scope: "sessions", project: ALPHA_CWD, sessionIds: [REWIND_SESSION_ID] },
+      { scope: "sessions", sessionIds: [REWIND_SESSION_ID], expectedSessionBindings: {} },
+      { scope: "sessions", sessionIds: [REWIND_SESSION_ID], expectedSessionBindings: { [REWIND_SESSION_ID]: rewind.binding, other: rewind.binding } },
+      { scope: "sessions", sessionIds: [REWIND_SESSION_ID], expectedSessionBindings: { [REWIND_SESSION_ID]: "not-a-binding" } },
+      { scope: "sessions", sessionIds: [REWIND_SESSION_ID], expectedSessionBindings: [] },
+    ];
+    for (const sessionIds of [undefined, [], [""], ["../escape"], [" padded"], [42], ["a/b/c"], ["folder\\id"], ["./id"]]) contradictions.push({ scope: "sessions", sessionIds });
+    for (const [index, options] of contradictions.entries()) {
+      await assert.rejects(exportClaudeCodeArchive({ claudeHome: path.join(root, "never-read"), outputDirectory: path.join(root, `contradiction-${index}`), ...options }), { code: "INVALID_SESSION_SELECTION" });
+      await absent(`contradiction-${index}`);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code bindings are checked before and after the chosen metadata is read", async () => {
+  const root = await tempRoot("claude-session-binding-");
+  try {
+    const home = path.join(root, "home");
+    await writeClaudeCodeFixture(home);
+    const rewind = (await listRoutableClaudeSessions({ claudeHome: home })).find(session => session.sessionId === REWIND_SESSION_ID);
+    const options = name => ({ claudeHome: home, outputDirectory: path.join(root, name), scope: "sessions", sessionIds: [REWIND_SESSION_ID], expectedSessionBindings: { [REWIND_SESSION_ID]: rewind.binding } });
+    const file = path.join(home, "projects", "-work-alpha", `${REWIND_SESSION_ID}.jsonl`);
+
+    // Changed after the choice, before the export starts.
+    const before = await fs.stat(file);
+    await fs.utimes(file, before.atime, new Date(before.mtimeMs + 5000));
+    await assert.rejects(exportClaudeCodeArchive(options("before")), { code: "RECORDED_PROJECT_INVENTORY_CHANGED" });
+    await assert.rejects(fs.stat(path.join(root, "before")), { code: "ENOENT" });
+    await fs.utimes(file, before.atime, before.mtime);
+
+    // Changed once its metadata was read: the stream closes, then the version changes.
+    const originalStream = fsSync.createReadStream;
+    const spy = mock.method(fsSync, "createReadStream", function (source, ...rest) {
+      const stream = originalStream.call(this, source, ...rest);
+      if (path.resolve(String(source)) === path.resolve(file)) stream.once("close", () => fsSync.utimesSync(file, before.atime, new Date(before.mtimeMs + 9000)));
+      return stream;
+    });
+    try {
+      await assert.rejects(exportClaudeCodeArchive(options("after")), error => ["RECORDED_PROJECT_INVENTORY_CHANGED", "SOURCE_CHANGED_DURING_EXPORT"].includes(error.code));
+    } finally {
+      spy.mock.restore();
+    }
+    await assert.rejects(fs.stat(path.join(root, "after")), { code: "ENOENT" });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the Claude Code CLI lists sessions and exports one by --session", async () => {
+  const root = await tempRoot("claude-session-cli-");
+  try {
+    const home = path.join(root, "home");
+    await writeClaudeCodeFixture(home);
+    const cli = path.resolve("bin/export-claude-code-chats.mjs");
+    const listed = JSON.parse((await execute(process.execPath, [cli, "--list-sessions", "--json", "--claude-home", home])).stdout);
+    assert.equal(listed.sessions.length, 3);
+    assert.ok(listed.sessions.every(session => !Object.hasOwn(session, "binding")));
+    const shared = listed.sessions.find(session => session.ambiguous);
+    const text = (await execute(process.execPath, [cli, "--list-sessions", "--claude-home", home])).stdout;
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    assert.equal(lines.length, 3, "one line per session");
+    assert.ok(lines.some(line => line.startsWith(`${REWIND_SESSION_ID}\t`)));
+    assert.ok(lines.some(line => line.startsWith(`${shared.selectionKey}\t`)), "the printed key is the key --session takes");
+    const out = path.join(root, "out");
+    await execute(process.execPath, [cli, "--session", shared.selectionKey, "--session", REWIND_SESSION_ID, "--session", REWIND_SESSION_ID, "--claude-home", home, "--out", out]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions.length, 2);
+    for (const args of [["--session"], ["--all", "--session", REWIND_SESSION_ID], ["--project", ALPHA_CWD, "--session", REWIND_SESSION_ID], ["--session", "a/b/c"],
+      ["--list-sessions", "--session", REWIND_SESSION_ID], ["--list", "--session", REWIND_SESSION_ID], ["--list-sessions", "--all"], ["--list-sessions", "--list"],
+      ["--all", "--list"], ["--list", "--project", ALPHA_CWD], ["--session", "--list"], ["--session="], ["--project=x", "--all"]]) {
+      await assert.rejects(execute(process.execPath, [cli, ...args]), error => error.code === 2, args.join(" "));
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code keys that start with hyphens work as --session=<key>, and unusable folder names are marked", async () => {
+  const root = await tempRoot("claude-session-keys-");
+  try {
+    const home = path.join(root, "home");
+    const id = "a4444444-4444-4444-8444-444444444444";
+    const odd = "-work-\u202eodd";
+    for (const dir of ["--local-project", "-work-alpha", odd]) {
+      await writeJsonl(path.join(home, "projects", dir, `${id}.jsonl`), [{ type: "user", uuid: "u", sessionId: id, cwd: ALPHA_CWD, timestamp: "2026-09-01T10:00:00.000Z", message: { role: "user", content: `Prompt ${dir.length}` } }]);
+    }
+    const cli = path.resolve("bin/export-claude-code-chats.mjs");
+    const run = args => execute(process.execPath, [cli, ...args, "--claude-home", home]);
+    const key = `--local-project/${id}`;
+    const sessions = JSON.parse((await run(["--list-sessions", "--json"])).stdout).sessions;
+    const byFolder = Object.fromEntries(sessions.map(session => [session.projectStorageDir, session]));
+    assert.deepEqual([byFolder["--local-project"].selectionKey, byFolder["--local-project"].selectable], [key, true]);
+    assert.deepEqual([byFolder[odd].selectionKey, byFolder[odd].selectable], ["", false]);
+    const lines = (await run(["--list-sessions"])).stdout.split(/\r?\n/);
+    assert.ok(lines.some(line => line.startsWith(`${key}\t`)));
+    assert.ok(lines.some(line => line.startsWith(`(no usable key) ${id}\t`)));
+    const out = path.join(root, "joined");
+    await run([`--session=${key}`, "--out", out]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8")).sessions.length, 1);
+    await assert.rejects(run(["--session", key, "--out", path.join(root, "separate")]), error => error.code === 2 && error.stderr.includes("--session=<key>"));
+    const direct = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "api"), scope: "sessions", sessionIds: [key] });
+    assert.equal(direct.exportedSessionCount, 1);
+    await assert.rejects(exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "odd"), scope: "sessions", sessionIds: [`${odd}/${id}`] }), { code: "INVALID_SESSION_SELECTION" });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

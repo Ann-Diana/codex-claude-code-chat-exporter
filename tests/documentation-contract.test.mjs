@@ -256,7 +256,7 @@ test("CLI help documents exactly the supported parser surface and exit contract"
   assert.equal(helpResult.stderr, "");
   const help = helpResult.stdout;
   const expectedOptions = new Set([
-    "--project", "--recorded-project", "--history-project", "--all", "--list", "--list-sessions", "--diagnose", "--out",
+    "--project", "--recorded-project", "--history-project", "--session", "--all", "--list", "--list-sessions", "--diagnose", "--out",
     "--codex-home", "--sessions-dir", "--archived-dir", "--no-archived", "--session-index", "--include-tools",
     "--profile", "--format", "--report-format", "--no-raw", "--no-redact-markdown", "--readable-paths",
     "--performance-profile", "--allow-output-in-tool-dir", "--help", "--version",
@@ -271,6 +271,7 @@ test("CLI help documents exactly the supported parser surface and exit contract"
     "--project": "fixture",
     "--history-project": path.resolve(os.tmpdir(), "other-project"),
     "--recorded-project": process.platform === "win32" ? "C:\\Synthetic" : "/Synthetic",
+    "--session": "00000000-0000-4000-8000-000000000000",
     "--out": path.resolve(os.tmpdir(), "docs-help-output"),
     "--codex-home": path.resolve(os.tmpdir(), "docs-help-home"),
     "--sessions-dir": path.resolve(os.tmpdir(), "docs-help-sessions"),

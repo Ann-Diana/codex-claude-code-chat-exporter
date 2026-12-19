@@ -55,12 +55,14 @@ const EXPORT_SOURCES = Object.freeze([{ label: "Codex", source: "codex" }, { lab
 const EXPORT_SCOPES = Object.freeze([
   { label: "Current Workspace", detail: "Export sessions recorded for the folder currently open in VS Code", scope: "project" },
   { label: "Project from Codex history…", detail: "Choose sessions recorded for a different, moved or renamed project folder", scope: "recorded-project" },
+  { label: "Single Sessions…", detail: "Choose one or more Codex sessions by title, date or folder", scope: "sessions" },
   { label: "All Sessions", detail: "Export all local Codex sessions", scope: "all" },
 ]);
 
 const CLAUDE_SCOPES = Object.freeze([
   EXPORT_SCOPES[0],
   { label: "Project from Claude Code history…", detail: "Choose an original recorded working directory", scope: "recorded-project" },
+  { label: "Single Sessions…", detail: "Choose one or more Claude Code sessions by title, date or folder", scope: "sessions" },
   { label: "All Sessions", detail: "Export all local Claude Code sessions", scope: "all" },
 ]);
 
@@ -195,6 +197,31 @@ function createExtensionAdapter(vscode, injected = {}) {
     const exporter = await deps.loadExporter(context, "claude-code");
     const prepared = { exporter, claudeHome };
     if (scope === "all") return { ...prepared, scopeOptions: { scope: "all" } };
+    if (scope === "sessions") {
+      const controller = new AbortController();
+      const sessions = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Finding Claude Code sessions", cancellable: true }, async (_progress, token) => {
+        const cancellation = token?.onCancellationRequested?.(() => controller.abort());
+        try {
+          if (token?.isCancellationRequested) controller.abort();
+          return await exporter.listRoutableClaudeSessions({ claudeHome, outputBase, abortSignal: controller.signal });
+        } finally {
+          cancellation?.dispose?.();
+        }
+      });
+      const show = value => exporter.displayField(value, character => character === "$" || character === "\uFFFD");
+      const entries = sessions.map(session => ({
+        ...session, date: session.updatedAt, usable: session.selectable,
+        marker: !session.selectable ? "no usable ID" : (session.ambiguous ? "ID in several project folders" : ""),
+        refusal: "Export its project instead.",
+      }));
+      const chosen = await chooseSessions(entries, "Claude Code", show);
+      if (!chosen) return null;
+      return { ...prepared, scopeOptions: {
+        scope: "sessions",
+        sessionIds: chosen.map(session => session.selectionKey),
+        expectedSessionBindings: Object.fromEntries(chosen.map(session => [session.selectionKey, session.binding])),
+      } };
+    }
     let workspacePath;
     if (scope === "project" && vscode.workspace.workspaceFolders?.length) {
       workspacePath = await getLocalWorkspacePath();
@@ -304,8 +331,19 @@ function createExtensionAdapter(vscode, injected = {}) {
       workspacePath = await getLocalWorkspacePath();
       if (!workspacePath) return null;
     }
-    const inventory = await discoverInventoryWithProgress(exporter, codexHome);
+    const inventory = await discoverInventoryWithProgress(exporter, codexHome, scope === "sessions");
     if (scope === "all") return { exporter, codexHome, scopeOptions: { scope: "all" } };
+    if (scope === "sessions") {
+      if (!Array.isArray(inventory.sessions)) throw createAdapterError("PACKAGED_EXPORTER_API_MISSING", "The packaged exporter cannot list single sessions.");
+      const entries = inventory.sessions.map(session => ({
+        ...session, date: session.startedAt, usable: session.selectable,
+        marker: session.ambiguous ? `ID in ${session.projectCount} projects` : session.unresolved ? "conflicting source files" : session.selectable ? "" : "no usable ID",
+        // Conflicting sources also stop every project export that includes them.
+        refusal: session.ambiguous || session.unresolved ? "Its source files share one ID but cannot be joined." : "Export its project instead.",
+      }));
+      const chosen = await chooseSessions(entries, "Codex", displayRecordedPath);
+      return chosen ? { exporter, codexHome, scopeOptions: { scope: "sessions", selectedSessions: chosen } } : null;
+    }
 
     const sameIdentity = deps.sameRecordedPathIdentity || exporter.sameRecordedPathIdentity;
     if (scope === "project") {
@@ -355,21 +393,74 @@ function createExtensionAdapter(vscode, injected = {}) {
     return picked && projects.includes(picked.project) ? picked.project : null;
   }
 
-  async function discoverInventoryWithProgress(exporter, codexHome) {
+  // A plain-text list of sessions, newest first. Each entry shows date, time,
+  // folder and a short ID long enough to tell entries apart. The display is
+  // bounded before anything is formatted: a longer list stops with an
+  // explanation instead of leaving entries out. Titles are shortened and made
+  // visible for display only; the choice returns the original entries.
+  async function chooseSessions(sessions, sourceLabel, show) {
+    if (!sessions.length) {
+      await vscode.window.showWarningMessage(`No ${sourceLabel} sessions were found.`);
+      return null;
+    }
+    let remaining = SESSION_PICKER_LIMITS.totalUnits;
+    for (const session of sessions) {
+      const cost = sessionDisplayCost(session);
+      if (cost > SESSION_PICKER_LIMITS.entryUnits || cost > remaining) {
+        throw createAdapterError("SESSION_PICKER_DISPLAY_LIMIT", `The ${sourceLabel} session list exceeds the display limit and could not be shown in full. Export a project instead, or use the CLI with --list-sessions and --session.`);
+      }
+      remaining -= cost;
+    }
+    // Only entries with a selection key show an ID; others are marked instead.
+    const shownIds = sessions.map(session => (session.selectionKey ? session.sessionId || session.selectionKey : ""));
+    const shortIds = distinctPrefixes(shownIds, 8);
+    const items = sessions.map((session, index) => {
+      const cwd = typeof session.cwd === "string" ? session.cwd : "";
+      const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
+      const title = show(shortenDisplayTitle(session.title));
+      const parts = [formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"];
+      if (shownIds[index]) parts.push(show(shortIds[index]));
+      if (session.marker) parts.push(session.marker);
+      const storage = session.projectStorageDir && (!cwd || session.ambiguous) ? ` · project folder ${show(session.projectStorageDir)}` : "";
+      return {
+        label: title || "Untitled session",
+        description: parts.join(" · "),
+        detail: (cwd ? show(cwd) : "No recorded working directory") + storage,
+        session,
+      };
+    });
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Choose ${sourceLabel} sessions`,
+      placeHolder: "Search by title, date or folder. Select one or more sessions.",
+      canPickMany: true,
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!Array.isArray(picked) || !picked.length || !picked.every(item => items.includes(item))) return null;
+    const unusable = picked.filter(item => !item.session.usable);
+    if (unusable.length) {
+      await vscode.window.showWarningMessage(`${unusable.length === 1 ? "One selected session cannot be exported on its own" : `${unusable.length} selected sessions cannot be exported on their own`} (${unusable[0].session.marker}). ${unusable[0].session.refusal}`);
+      return null;
+    }
+    writeDiagnostic("sessions_selected", { session_count: picked.length });
+    return picked.map(item => item.session);
+  }
+
+  async function discoverInventoryWithProgress(exporter, codexHome, withTitles = false) {
     const abortController = new AbortController();
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Discovering Codex sessions", cancellable: true }, async (progress, token) => {
       const cancellation = token?.onCancellationRequested?.(() => abortController.abort());
       try {
-        return await discoverRecordedProjectInventory(exporter, codexHome, abortController.signal, (event) => progress.report({ message: event.message }));
+        return await discoverRecordedProjectInventory(exporter, codexHome, abortController.signal, (event) => progress.report({ message: event.message }), withTitles);
       } finally {
         cancellation?.dispose?.();
       }
     });
   }
 
-  async function discoverRecordedProjectInventory(exporter, codexHome, abortSignal, onProgress) {
+  async function discoverRecordedProjectInventory(exporter, codexHome, abortSignal, onProgress, withTitles = false) {
     if (typeof deps.discoverRecordedProjectInventory === "function") {
-      return deps.discoverRecordedProjectInventory({ exporter, codexHome, abortSignal, onProgress });
+      return deps.discoverRecordedProjectInventory({ exporter, codexHome, abortSignal, onProgress, withTitles });
     }
     const { files } = await enumeratePhysicalSources(codexHome, abortSignal);
     const { exportableFiles: discoveredFiles } = exporter.partitionRolloutSources(files);
@@ -384,7 +475,8 @@ function createExtensionAdapter(vscode, injected = {}) {
       entries.push({ ...meta, file: entry.file, sourceRootPath: entry.root, storage: entry.storage });
     }
     throwIfAdapterAborted(abortSignal);
-    return exporter.summarizeRecordedSources(entries, abortSignal);
+    const titleIndex = withTitles ? await exporter.readSessionIndex(deps.path.join(codexHome, "session_index.jsonl"), null, abortSignal) : null;
+    return exporter.summarizeRecordedSources(entries, abortSignal, titleIndex);
   }
 
   // Enumeration precedes both the UI's plain/zstd shadow selection and ID
@@ -686,6 +778,17 @@ function createExtensionAdapter(vscode, injected = {}) {
       pathStyle: config.get("pathStyle", "short"),
       includeTools: getUserOnlyConfigValue("includeTools", false),
     };
+    if (scopeOptions.selectedSessions) {
+      const expectedSessions = scopeOptions.selectedSessions;
+      options.onSelectSessions = ({ sessions }) => {
+        const unchanged = expectedSessions.every(expected => {
+          const current = sessions.find(session => session.selectable && session.selectionKey === expected.selectionKey);
+          return current && current.sourceFingerprint === expected.sourceFingerprint && current.sourceCount === expected.sourceCount && current.sourceBytes === expected.sourceBytes;
+        });
+        if (!unchanged) throw createAdapterError("RECORDED_PROJECT_INVENTORY_CHANGED", "The selected sessions changed before export started. Review the session selection again.");
+        return expectedSessions.map(session => session.selectionKey);
+      };
+    }
     if (scopeOptions.selectedProject) {
       const expectedProject = scopeOptions.selectedProject;
       const sameIdentity = deps.sameRecordedPathIdentity || exporter.sameRecordedPathIdentity;
@@ -1094,6 +1197,44 @@ function roundDiagnosticMs(value) {
 
 function resolveConfiguredProfile(explicitProfile) {
   return explicitProfile || "complete";
+}
+
+// UTF-16 code units for the session picker, including a fixed allowance per
+// entry. Display escaping emits at most six units per input unit.
+const SESSION_PICKER_LIMITS = Object.freeze({ entryUnits: 64 * 1024, totalUnits: 1024 * 1024, titleUnits: 4096 });
+
+function sessionDisplayCost(session) {
+  const length = value => (typeof value === "string" ? value.length : 0);
+  return 256 + 6 * Math.min(length(session.title), SESSION_PICKER_LIMITS.titleUnits) + 12 * length(session.cwd)
+    + 6 * length(session.sessionId) + 6 * length(session.projectStorageDir) + 2 * length(session.marker);
+}
+
+function shortenDisplayTitle(value) {
+  const text = typeof value === "string" ? value.slice(0, SESSION_PICKER_LIMITS.titleUnits).replace(/\s+/g, " ").trim() : "";
+  const characters = [...text];
+  return characters.length > 120 ? characters.slice(0, 119).join("") + "…" : text;
+}
+
+// The shortest prefix of each ID, at least `minimum` long, that no other
+// different ID shares. Equal IDs keep their full text.
+function distinctPrefixes(ids, minimum) {
+  const values = [...new Set(ids)].sort((left, right) => (left < right ? -1 : (left > right ? 1 : 0)));
+  const common = (left, right) => {
+    let index = 0;
+    while (index < left.length && index < right.length && left[index] === right[index]) index += 1;
+    return index;
+  };
+  const lengths = new Map(values.map(value => [value, minimum]));
+  for (let position = 1; position < values.length; position += 1) {
+    const shared = common(values[position - 1], values[position]) + 1;
+    for (const value of [values[position - 1], values[position]]) lengths.set(value, Math.max(lengths.get(value), shared));
+  }
+  return ids.map(id => (id.length > lengths.get(id) ? id.slice(0, lengths.get(id)) : id));
+}
+
+function formatSessionTime(value) {
+  const milliseconds = Date.parse(value || "");
+  return Number.isFinite(milliseconds) ? new Date(milliseconds).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown date";
 }
 
 function formatSessionCount(count) {

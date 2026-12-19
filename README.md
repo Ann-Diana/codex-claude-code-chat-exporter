@@ -4,7 +4,7 @@ Export your local Codex and Claude Code conversations to Markdown, HTML, editabl
 
 **[Install from Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode)** · Free and open source · No separate Node.js installation for the extension
 
-Keep a readable record of a project's decisions, review an earlier session or prepare a handoff. Choose the current workspace, a previous project or all local sessions. Exports run locally, with no telemetry or cloud conversion.
+Keep a readable record of a project's decisions, review an earlier session or prepare a handoff. Choose the current workspace, a previous project, single chats or all local sessions. Exports run locally, with no telemetry or cloud conversion.
 
 [![Latest release](https://img.shields.io/github/v/release/Ann-Diana/codex-claude-code-chat-exporter?style=flat-square&label=release)](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/releases/latest)
 [![CLI platforms](https://img.shields.io/badge/CLI-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square)](#choose-how-to-run)
@@ -80,7 +80,7 @@ VS Code must trust the local workspace before the extension can run; the package
 
 The command asks in this order:
 
-1. source (**Codex** or **Claude Code**), then **Current Workspace**, a project from that source’s history or **All Sessions**;
+1. source (**Codex** or **Claude Code**), then **Current Workspace**, a project from that source’s history, **Single Sessions…** or **All Sessions**;
 2. metadata association and, when required, confirmation of a historical recorded path;
 3. profile: **Complete export**, **Readable export** or, for Codex, **Source snapshots**;
 4. format: **Standard formats only**, **Add DOCX**, **Add PDF** or **Add DOCX and PDF**;
@@ -111,6 +111,13 @@ An old path selected from Codex history is passed the same way and does not need
 
 ```powershell
 node .\bin\export-codex-project-chats.mjs --recorded-project "C:\Synthetic\Former Project" --profile complete --out C:\cx\historical
+```
+
+Single sessions by the ID that `--list-sessions` shows (repeat `--session` for more):
+
+```powershell
+node .\bin\export-codex-project-chats.mjs --list-sessions
+node .\bin\export-codex-project-chats.mjs --session 00000000-0000-4000-8000-000000000000 --profile readable --out C:\cx\one-chat
 ```
 
 All detected sessions:
@@ -182,8 +189,9 @@ DOCX and PDF may have different page counts because their layout engines differ.
 
 - **Current Workspace** uses exact stored-path identity for the local VS Code workspace.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an original recorded path for either source. The Codex picker also shows spelling variants, counts, source bytes and date range.
+- **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Choose one or more; only those are exported. Codex sessions without a usable ID, or with conflicting source files for one ID, are marked and cannot be exported on their own. Claude Code copies of one ID in several project folders are separate entries; choose the one you need.
 - **All Sessions** includes all local sessions detected for the selected source.
-- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search.
+- CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by the exact key from `--list-sessions`; write `--session=<id>` if it starts with `--`.
 
 `pathStyle` is a path and filename presentation setting, not an export profile. The default short style uses names such as `md/p001-project/s0001.md`. The readable style uses longer timestamp and title-based names through `--readable-paths` or the VS Code **Path Style** setting.
 
