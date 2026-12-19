@@ -43,6 +43,7 @@ const PACKAGED_README_TRANSFORMATIONS = [
     expectedOccurrences: 1,
   },
   ...[
+    "00-export-results.png",
     "01-scope-picker.png",
     "02-project-history-picker.png",
     "03-document-format-picker.png",
@@ -188,6 +189,7 @@ function assertAllPinnedReadmeLinks(readme) {
   const documentRoot = `${PACKAGED_README_REPOSITORY_URL}/blob/${EXPECTED_SOURCE_REF}/integrations/vscode/`;
   const expected = [
     `${imageRoot}codex-project-chat-exporter-hero.png`,
+    `${imageRoot}00-export-results.png`,
     `${imageRoot}01-scope-picker.png`,
     `${imageRoot}02-project-history-picker.png`,
     `${imageRoot}03-document-format-picker.png`,
@@ -200,7 +202,7 @@ function assertAllPinnedReadmeLinks(readme) {
     `${PACKAGED_README_REPOSITORY_URL}/blob/${EXPECTED_SOURCE_REF}/docs/archive-format-v1.md`,
     `${PACKAGED_README_REPOSITORY_URL}/tree/${EXPECTED_SOURCE_REF}#readme`,
   ];
-  assert.equal(pinned.length, 12);
+  assert.equal(pinned.length, 13);
   assert.ok(pinned.every((url) => url.pathname.split("/")[4] === EXPECTED_SOURCE_REF), "no old, moving or alternate ref is permitted");
   assert.deepEqual(pinned.map((url) => url.href).sort(), expected.sort());
   assert.equal(pinned.some((url) => url.pathname.split("/")[4] === "c0d31b9712edfa577ea3276254e941651e7badfd"), false);
@@ -226,7 +228,7 @@ test("source commit resolution rejects missing Git context and malformed SHA out
     assert.notEqual(first, second, "the source ref must follow the actual checkout HEAD");
     const readme = await fs.readFile(path.join(extensionRoot, "README.md"), "utf8");
     const links = pinnedReadmeLinks(transformPackagedReadme(readme, second));
-    assert.equal(links.length, 12);
+    assert.equal(links.length, 13);
     assert.ok(links.every((url) => url.pathname.split("/")[4] === second));
     assert.ok(links.every((url) => url.pathname.split("/")[4] !== first));
     execFileSync("git", ["checkout", "--quiet", "--detach", first], { cwd: temp, windowsHide: true });
@@ -758,21 +760,21 @@ test("R-01 the rewritten README is gated again before the archive writer can run
   } finally { Marked.prototype.parser = original; await fs.rm(temp, { recursive: true, force: true }); }
 });
 
-test("R-01 all 22 real README targets are parsed and exactly 12 content targets are pinned", async () => {
+test("R-01 all 24 real README targets are parsed and exactly 13 content targets are pinned", async () => {
   const source = await fs.readFile(path.join(extensionRoot, "README.md"), "utf8");
   const result = transformPackagedReadme(source, EXPECTED_SOURCE_REF);
   const sourceTargets = [...markdownLinkTargets(source), ...htmlImageSources(source)];
   const resultTargets = [...markdownLinkTargets(result), ...htmlImageSources(result)];
-  assert.equal(sourceTargets.length, 22); assert.equal(resultTargets.length, 22);
+  assert.equal(sourceTargets.length, 24); assert.equal(resultTargets.length, 24);
   assertAllPinnedReadmeLinks(result);
-  assert.equal(resultTargets.filter((target, index) => target !== sourceTargets[index]).length, 12);
+  assert.equal(resultTargets.filter((target, index) => target !== sourceTargets[index]).length, 13);
   assert.equal(result, expectedPackagedReadme(source));
   const before = verifyReadmeRendererAgreement(source), after = verifyReadmeRendererAgreement(result);
-  assert.equal(before.mdast.length, 22); assert.equal(before.marked.length, 22);
+  assert.equal(before.mdast.length, 24); assert.equal(before.marked.length, 24);
   for (const parser of ["mdast", "marked"]) {
-    assert.equal(after[parser].length, 22);
+    assert.equal(after[parser].length, 24);
     const changed = after[parser].filter((target, index) => target.url !== before[parser][index].url);
-    assert.equal(changed.length, 12);
+    assert.equal(changed.length, 13);
     for (const target of changed) {
       const url = new URL(target.url);
       assert.equal(url.hostname, "github.com");
@@ -985,6 +987,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
       "extension/LICENSE",
       "extension/PACKAGED_TEST_PLAN.md",
       "extension/images/codex-project-chat-exporter-hero.png",
+      "extension/images/00-export-results.png",
       "extension/images/01-scope-picker.png",
       "extension/images/02-project-history-picker.png",
       "extension/images/03-document-format-picker.png",
@@ -1052,6 +1055,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.equal(rootPackage.version, "0.4.0");
     const publicImages = new Map([
       ["codex-project-chat-exporter-hero.png", "61fb3a031cef1976be118648c97e6519b5cf54b1c8fdc9e38d507a467f96ad51"],
+      ["00-export-results.png", "31d11787d57d1355ab15b5f9eb0617fe8d0eff4387c69b8c2a67cae45528dfb8"],
       ["01-scope-picker.png", "78ba8cf95d07d48be0eb06a773ac702aac02d3155a760aaf0da664f7646ab5b0"],
       ["02-project-history-picker.png", "437b751ede0c909e6b188b0dfaddaffc066d87ba4b7f1ee3f7e9f64463c31fd5"],
       ["03-document-format-picker.png", "5167954996b948e269b8db5c3236f5297fb81ecfd6128f9c25542862254c91bf"],

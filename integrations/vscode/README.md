@@ -19,6 +19,19 @@ Choose your current workspace, a previous project or all local sessions. Keep th
 
 DOCX and PDF are generated directly on your computer, without Word or LibreOffice. Local Codex or Claude Code session files are required; ordinary ChatGPT web conversations and cloud-only tasks are outside the supported scope.
 
+## Typical uses
+
+- **Document a project** – keep the decisions, discussions and results of your AI coding sessions next to the project.
+- **Hand over work** – give colleagues, clients or reviewers a readable Word or PDF version instead of raw session files.
+- **Keep your history** – archive sessions before switching tools or computers, or before cleaning up local data.
+- **Find past work** – filter the HTML index by project, title, date or model and open the session you need.
+
+## What you get
+
+Each export creates its own folder. With the Complete or Readable profile, it contains an HTML index, readable session views and, if selected, editable Word documents and searchable PDFs. PNG and JPEG images appear inline; every asset is stored once in the asset folder.
+
+![Export results: HTML index, editable Word document and searchable PDF from a synthetic session](images/00-export-results.png)
+
 ## Requirements
 
 - Visual Studio Code Desktop 1.101 or newer
@@ -141,6 +154,8 @@ The extension does not import sessions, restore Codex UI state, export cloud-onl
 - [Security policy](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/blob/main/SECURITY.md)
 - [Archive format v1](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/blob/main/docs/archive-format-v1.md)
 - [Packaged VSIX test plan](PACKAGED_TEST_PLAN.md)
+
+If the exporter is useful to you, a short [rating on the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode&ssr=false#review-details) helps others find it.
 
 ## License
 
