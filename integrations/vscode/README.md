@@ -121,6 +121,7 @@ The open commands use only the last successfully completed export and revalidate
 - The output channel displays local export paths.
 - Raw JSONL is source-faithful and is not automatically safe to share.
 - Validated HTTP and HTTPS links may remain clickable without being fetched. Local, launch, JavaScript and other active targets are blocked in DOCX and PDF.
+- After the third successful export, once its success notification is closed, a notification asks whether you would like to rate the extension. VS Code stores only a local counter and whether you have finished with the hint; nothing is sent. **Rate** opens the Marketplace review page in your browser and **Don't Ask Again** ends the hint. **Later**, or closing the notification, asks again after ten more successful exports, at most three times in total. Failed or cancelled exports do not count, and only one hint is open at a time.
 
 ## Cancellation
 

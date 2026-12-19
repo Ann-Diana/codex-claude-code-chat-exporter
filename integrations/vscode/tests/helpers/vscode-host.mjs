@@ -31,9 +31,12 @@ export function createFakeVscode(overrides = {}) {
     env: {
       remoteName: overrides.remoteName,
       uiKind: overrides.uiKind || 1,
-      openExternal: async (uri) => { opened.push(uri.fsPath); return true; },
+      openExternal: async (uri) => { opened.push(uri.fsPath ?? uri.toString()); return true; },
     },
-    Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
+    Uri: {
+      file: (fsPath) => ({ scheme: "file", fsPath }),
+      parse: (value) => ({ scheme: new URL(value).protocol.slice(0, -1), toString: () => value }),
+    },
     workspace: {
       isTrusted: overrides.isTrusted !== false,
       workspaceFolders: overrides.workspaceFolders || [],
