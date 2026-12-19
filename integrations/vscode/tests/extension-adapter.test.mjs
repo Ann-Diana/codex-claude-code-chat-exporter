@@ -2908,7 +2908,7 @@ for (const allow of [false, true]) {
   await writeCodexSession(home, "rollout-conflict-2.jsonl", "conflict-id", "", "2026-08-04T09:31:00.000Z");
   await fsp.writeFile(path.join(home, "session_index.jsonl"), [
     { id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" },
-    { id: "single-b", thread_name: "Hidden ‮ turn", updated_at: "" },
+    { id: "single-b", thread_name: "Hidden \u202e turn \u061c\u200e\u200f", updated_at: "" },
     { id: twinA, thread_name: "Same title", updated_at: "" },
     { id: twinB, thread_name: "Same title", updated_at: "" },
   ].map(row => JSON.stringify(row)).join("\n") + "\n");
@@ -2945,7 +2945,7 @@ for (const allow of [false, true]) {
   const titled = bySession(picked.shown.items, "single-a");
   assert.equal([...titled.label].length, 120, "long titles are shortened for display");
   assert.ok(titled.label.startsWith("First chat xxx") && titled.label.endsWith("…"), "line breaks in titles become spaces");
-  assert.equal(bySession(picked.shown.items, "single-b").label, "Hidden \\u202e turn", "direction controls are made visible");
+  assert.equal(bySession(picked.shown.items, "single-b").label, "Hidden \\u202e turn \\u061c\\u200e\\u200f", "direction controls are made visible");
   assert.equal(titled.detail, oneWorkspace);
   assert.equal(titled.description, `2026-09-01 10:00 UTC · ${path.basename(oneWorkspace)} · single-a`);
   assert.equal(picked.results.length, 1);

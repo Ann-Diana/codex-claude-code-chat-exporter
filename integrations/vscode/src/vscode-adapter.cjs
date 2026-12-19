@@ -1314,7 +1314,7 @@ function displayRecordedPath(value) {
   // the exact inventory value used by the core for selection.
   return [...value].map(character => {
     const code = character.codePointAt(0);
-    const directionControl = (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+    const directionControl = code === 0x061c || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
     return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 || directionControl ? `\\u${code.toString(16).padStart(4, "0")}` : character;
   }).join("");
 }
