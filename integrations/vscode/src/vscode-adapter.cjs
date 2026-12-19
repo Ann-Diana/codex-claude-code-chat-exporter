@@ -13,6 +13,17 @@ const STATE_LATEST_HTML = "codexProjectChatExporter.latestHtmlIndexPath";
 const STATE_OUTPUT_TARGET = "codexProjectChatExporter.outputDirectoryTarget";
 const STATE_LATEST_HTML_TARGET = "codexProjectChatExporter.latestHtmlIndexTarget";
 const STATE_LAST_SUCCESS = "codexProjectChatExporter.lastSuccessfulExport";
+const STATE_RATING_HINT = "codexProjectChatExporter.ratingHint";
+// The rating hint stays local: a counter in VS Code global state, no network
+// access unless the user explicitly chooses to open the Marketplace page.
+const RATING_HINT = Object.freeze({
+  firstAfterExports: 3,
+  repeatAfterExports: 10,
+  maxPrompts: 3,
+  message: "Is Chat Exporter useful to you? A short rating on the Visual Studio Marketplace helps others find it.",
+  actions: Object.freeze({ rate: "Rate", later: "Later", never: "Don't Ask Again" }),
+  reviewUrl: "https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode&ssr=false#review-details",
+});
 const INCOMPLETE_MARKER_NAME = "EXPORT_INCOMPLETE.txt";
 const COMMANDS = {
   exportMenu: "codexArchive.export",
@@ -632,6 +643,91 @@ function createExtensionAdapter(vscode, injected = {}) {
     });
   }
 
+  // One open rating prompt per window. Rate and Don't Ask Again end the hint
+  // for this window at once, and Later postpones it at once, even when saving
+  // that decision fails. The next successful update stores the later deadline.
+  const ratingHint = { open: false, doneHere: false, notBefore: 0, completedExports: 0 };
+
+  function readRatingHintState(context) {
+    const stored = context.globalState.get(STATE_RATING_HINT);
+    const count = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+    return {
+      completedExports: count(stored?.completedExports, 0),
+      nextPromptAt: Math.max(count(stored?.nextPromptAt, RATING_HINT.firstAfterExports), ratingHint.notBefore),
+      prompts: count(stored?.prompts, 0),
+      done: stored?.done === true,
+    };
+  }
+
+  // Best effort: a failing state update shows no hint and never affects the
+  // completed export or the stored last successful export.
+  async function recordExportForRatingHint(context) {
+    try {
+      if (ratingHint.doneHere) return false;
+      const state = readRatingHintState(context);
+      if (state.done) return false;
+      const next = { ...state, completedExports: state.completedExports + 1 };
+      await context.globalState.update(STATE_RATING_HINT, next);
+      ratingHint.completedExports = next.completedExports;
+      return next.completedExports >= next.nextPromptAt;
+    } catch {
+      return false;
+    }
+  }
+
+  async function saveRatingHint(context, change) {
+    try {
+      await context.globalState.update(STATE_RATING_HINT, change(readRatingHintState(context)));
+    } catch {
+      // The decision still applies to this window.
+    }
+  }
+
+  async function showRatingHint(context) {
+    if (ratingHint.open || ratingHint.doneHere) return;
+    ratingHint.open = true;
+    try {
+      const { rate, later, never } = RATING_HINT.actions;
+      let action;
+      try {
+        const state = readRatingHintState(context);
+        if (state.done || state.completedExports < state.nextPromptAt) return;
+        const prompts = state.prompts + 1;
+        // Record the prompt before showing it, so a window closed while the
+        // notification is open still counts it toward the maximum.
+        await context.globalState.update(STATE_RATING_HINT, {
+          ...state,
+          prompts,
+          nextPromptAt: state.completedExports + RATING_HINT.repeatAfterExports,
+          done: prompts >= RATING_HINT.maxPrompts,
+        });
+        action = await vscode.window.showInformationMessage(RATING_HINT.message, rate, later, never);
+      } catch {
+        return;
+      }
+      // Exports may have completed while the notification was open: keep
+      // their count and change only what the answer decides.
+      if (action === rate || action === never) {
+        ratingHint.doneHere = true;
+        await saveRatingHint(context, current => ({ ...current, done: true }));
+      } else {
+        // Later, or closed: ask again after ten more successful exports.
+        // Reading the state applies notBefore, so saving it stores the deadline.
+        ratingHint.notBefore = ratingHint.completedExports + RATING_HINT.repeatAfterExports;
+        await saveRatingHint(context, current => current);
+      }
+      if (action === rate) {
+        try {
+          await vscode.env.openExternal(vscode.Uri.parse(RATING_HINT.reviewUrl));
+        } catch {
+          // Opening the browser is the user's own follow-up; nothing to retry.
+        }
+      }
+    } finally {
+      ratingHint.open = false;
+    }
+  }
+
   async function exportCurrentWorkspace(context, explicitProfile, documentFormats = []) {
     const workspacePath = await getLocalWorkspacePath();
     if (!workspacePath) return undefined;
@@ -787,6 +883,7 @@ function createExtensionAdapter(vscode, injected = {}) {
       const success = snapshotSuccessfulExport({ version: 1, outputDirectory: openTargets.output.path, htmlIndexPath: openTargets.index.path, ...openTargets });
       await context.globalState.update(STATE_LAST_SUCCESS, success);
       successfulExports.set(context.globalState, success);
+      const ratingHintDue = await recordExportForRatingHint(context);
       const summary = formatExportSummary(result.exportedSessionCount, result.exportedProjectCount);
       outputChannel.appendLine(`Exported ${summary}.`);
       outputChannel.appendLine(`Output directory: ${result.outputDirectory}`);
@@ -800,6 +897,8 @@ function createExtensionAdapter(vscode, injected = {}) {
           writeDiagnostic("success_message_resolved", { action: action === "Open HTML Index" ? "OPEN_INDEX" : action === "Open Export Folder" ? "OPEN_FOLDER" : "DISMISSED", duration_ms: roundDiagnosticMs(performance.now() - adapterExportStartedAt) });
           if (action === "Open HTML Index") await openVerifiedTarget(openTargets.index, openTargets.output);
           if (action === "Open Export Folder") await openVerifiedTarget(openTargets.output);
+          // Only after the success notification is settled, never as a second toast beside it.
+          if (ratingHintDue) await showRatingHint(context);
         },
       );
       return result;
@@ -1321,4 +1420,4 @@ function isWindowsNetworkOrDevicePath(value) {
   return String(value || "").replaceAll("/", "\\").startsWith("\\\\");
 }
 
-module.exports = { SIDEBAR_VIEW, COMMANDS, CONFIG_SECTION, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, createExtensionAdapter, defaultLoadExporter, formatExportSummary, formatRuntimeSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile, safeErrorMessage };
+module.exports = { SIDEBAR_VIEW, COMMANDS, CONFIG_SECTION, DIAGNOSTIC_BUILD_ID, DOCUMENT_FORMATS, EXPORT_PROFILES, EXPORT_SCOPES, RATING_HINT, STATE_LAST_SUCCESS, STATE_LATEST_HTML, STATE_LATEST_HTML_TARGET, STATE_OUTPUT_DIR, STATE_OUTPUT_TARGET, STATE_RATING_HINT, createExtensionAdapter, defaultLoadExporter, formatExportSummary, formatRuntimeSummary, isWindowsNetworkOrDevicePath, resolveConfiguredProfile, safeErrorMessage };
