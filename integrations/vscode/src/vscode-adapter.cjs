@@ -1309,14 +1309,26 @@ async function defaultLoadExporter(context, source = "codex") {
   return import(pathToFileURL(canonicalModule).href);
 }
 
+const DISPLAY_UNSAFE = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
 function displayRecordedPath(value) {
   // The label is plain text; make control characters visible without changing
-  // the exact inventory value used by the core for selection.
-  return [...value].map(character => {
-    const code = character.codePointAt(0);
-    const directionControl = (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
-    return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 || directionControl ? `\\u${code.toString(16).padStart(4, "0")}` : character;
-  }).join("");
+  // the exact inventory value used by the core for selection. As in
+  // lib/claude-display.mjs, a run of backslashes directly before an escape or
+  // a literal "u" is doubled, so a real mark and typed "\u200e" text differ.
+  let shown = "";
+  let backslashes = "";
+  for (const character of value) {
+    if (character === "\\") {
+      backslashes += character;
+      continue;
+    }
+    const escaped = DISPLAY_UNSAFE.test(character);
+    if (escaped || character === "u") shown += backslashes;
+    shown += backslashes + (escaped ? `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}` : character);
+    backslashes = "";
+  }
+  return shown + backslashes;
 }
 
 function formatBytes(value) {
