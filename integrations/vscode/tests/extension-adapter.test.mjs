@@ -1861,7 +1861,10 @@ for (const failure of ["cancelled", "core-error", "invalid-result", "status-erro
   if (failure === "status-error") context.globalState.update = async () => { throw new Error("status unavailable"); };
   await adapter.exportAllSessions(context);
   await waitFor(() => calls === 3, failure);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // The final status line of the retry is followed only by the lock release. The
+  // second collision repeats the line already written for the first one.
+  const [finalLine, count] = { cancelled: ["Export cancelled.", 1], "second-collision": ["EXPORT_DESTINATION_COLLISION:", 2] }[failure] ?? ["Export failed:", 1];
+  await waitFor(() => fake.output.filter(line => line.startsWith(finalLine)).length === count, `${failure}: retry finished`);
   assert.deepEqual([...context.globalState.values], saved, `${failure}: no success publication`);
   context.globalState.update = update;
   await adapter.exportAllSessions(context);
