@@ -1197,6 +1197,48 @@ for (const mode of ["recover", "menu", "dismiss-recovery", "dismiss-picker", "di
   }
 }
 
+// A real direction mark, its typed escape and a backslash before either one
+// stay distinguishable in the project list and in the confirmation message.
+{
+  const variants = ["061c", "200e", "200f"].flatMap(code => {
+    const mark = String.fromCodePoint(Number.parseInt(code, 16));
+    return [
+      [`/work/a${mark}b`, `/work/a\\u${code}b`],
+      [`/work/a\\u${code}b`, `/work/a\\\\u${code}b`],
+      [`/work/a\\${mark}b`, `/work/a\\\\\\u${code}b`],
+      [`/work/a\\\\u${code}b`, `/work/a\\\\\\\\u${code}b`],
+    ];
+  });
+  variants.push(["C:\\Work\\App", "C:\\Work\\App"], ["\\\\server\\share\\", "\\\\server\\share\\"]);
+  const projects = variants.map(([cwd]) => ({ cwd, recordedPaths: [cwd], sessionCount: 1, sourceBytes: 100 }));
+  const confirmations = [];
+  for (const [index, [, expected]] of variants.entries()) {
+    const fake = createFakeVscode({ workspaceFolders: [folder(oneWorkspace)], config: { outputDirectory: path.join(temp, "direction-mark-projects") },
+      warningSelector: message => {
+        confirmations.push(message);
+        return undefined;
+      },
+      quickPickSelector(items, options) {
+        if (options.placeHolder === "Choose what to export") return items.find(item => item.scope === "recorded-project");
+        if (options.placeHolder !== "Choose a project folder from Codex history") return items[0];
+        assert.deepEqual(items.map(item => item.label), variants.map(([, shown]) => shown));
+        assert.deepEqual(items.map(item => item.detail), variants.map(([, shown]) => `Stored path: ${shown}`));
+        assert.deepEqual(items.map(item => item.project), projects, "the choice keeps the original values");
+        return items[index];
+      },
+    });
+    const context = createContext(temp);
+    const adapter = createExtensionAdapter(fake.vscode, {
+      discoverRecordedProjectInventory: async () => ({ sessionCount: projects.length, projects }),
+      loadExporter: async () => ({ ...exporter, async exportArchive() { assert.fail("a dismissed confirmation must not export"); } }),
+    });
+    await adapter.activate(context);
+    assert.equal(await adapter.exportFromQuickPick(context), undefined);
+    assert.ok(confirmations.at(-1).startsWith(`Export 1 session recorded under ${expected}? `));
+  }
+  assert.equal(new Set(confirmations).size, variants.length);
+}
+
 // VS Code's native Cancel, Escape and close all resolve a modal warning to undefined.
 // These adapter tests model that API result; they do not simulate native GUI input.
 for (const [sessionCount, sessionLabel] of [[1, "1 session"], [3, "3 sessions"]]) {
@@ -2908,7 +2950,7 @@ for (const allow of [false, true]) {
   await writeCodexSession(home, "rollout-conflict-2.jsonl", "conflict-id", "", "2026-08-04T09:31:00.000Z");
   await fsp.writeFile(path.join(home, "session_index.jsonl"), [
     { id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" },
-    { id: "single-b", thread_name: "Hidden \u202e turn \u061c\u200e\u200f", updated_at: "" },
+    { id: "single-b", thread_name: "Hidden \u202e turn \u061c\u200e\u200f or \\u200e", updated_at: "" },
     { id: twinA, thread_name: "Same title", updated_at: "" },
     { id: twinB, thread_name: "Same title", updated_at: "" },
   ].map(row => JSON.stringify(row)).join("\n") + "\n");
@@ -2945,7 +2987,7 @@ for (const allow of [false, true]) {
   const titled = bySession(picked.shown.items, "single-a");
   assert.equal([...titled.label].length, 120, "long titles are shortened for display");
   assert.ok(titled.label.startsWith("First chat xxx") && titled.label.endsWith("…"), "line breaks in titles become spaces");
-  assert.equal(bySession(picked.shown.items, "single-b").label, "Hidden \\u202e turn \\u061c\\u200e\\u200f", "direction controls are made visible");
+  assert.equal(bySession(picked.shown.items, "single-b").label, "Hidden \\u202e turn \\u061c\\u200e\\u200f or \\\\u200e", "direction controls are made visible and differ from typed escapes");
   assert.equal(titled.detail, oneWorkspace);
   assert.equal(titled.description, `2026-09-01 10:00 UTC · ${path.basename(oneWorkspace)} · single-a`);
   assert.equal(picked.results.length, 1);
