@@ -1064,13 +1064,19 @@ async function listedSelectionStates(files, abortSignal) {
     throwIfExportAborted(abortSignal);
     entries.push({ ...await readSessionDiscoveryMeta(entry.file, { abortSignal }), file: entry.file, sourceRootPath: entry.sourceRootPath, storage: entry.storage });
   }
-  const { metas } = await analyzePhysicalSourceInventory(entries, abortSignal);
+  return selectionStatesByFile((await analyzePhysicalSourceInventory(entries, abortSignal)).metas);
+}
+
+// Also covers the copies and history segments that a canonical source stands for.
+function selectionStatesByFile(metas) {
   const states = new Map();
   const members = [];
   for (const group of groupSessionsByKey(metas)) {
     const state = sessionSelectionState(group);
     for (const meta of group) {
       states.set(meta.file, state);
+      // Without a canonical source, each file already has its own entry in metas.
+      if (!meta.physicalSourceGroup.canonicalPath) continue;
       for (const member of meta.physicalSourceGroup.members) members.push([member.file, state]);
     }
   }
@@ -4786,6 +4792,7 @@ export {
   preflightRetryBase,
   summarizeRecordedSources,
   recordedSessionInventory,
+  selectionStatesByFile,
   readSessionRoutingMeta,
   readTopLevelJsonEventType,
   recordedPathIdentity,

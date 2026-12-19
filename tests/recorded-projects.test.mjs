@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { exportArchive, readSessionIndex, preflightRetryBase, readSessionDiscoveryMeta, recordedPathIdentity, sameRecordedPathIdentity } from "../bin/export-codex-project-chats.mjs";
+import { exportArchive, readSessionIndex, preflightRetryBase, readSessionDiscoveryMeta, recordedPathIdentity, sameRecordedPathIdentity, selectionStatesByFile } from "../bin/export-codex-project-chats.mjs";
 
 const execute = promisify(execFile);
 const oldPath = process.platform === "win32" ? "C:\\synthetic\\old-project" : "/synthetic/old-project";
@@ -872,4 +872,25 @@ test("a conflict within one project is named, and project exports with a shared 
       await assert.rejects(() => exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "project"), scope: "recorded-project", recordedProjectPath }), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" });
     }
   } finally { await home.cleanup(); }
+});
+
+test("the session list assigns each file of a source group once", () => {
+  const states = (status, canonicalPath) => {
+    const files = Array.from({ length: 50 }, (_, index) => `rollout-${index}.jsonl`);
+    let memberReads = 0;
+    const members = files.map(file => ({ get file() { memberReads += 1; return file; } }));
+    const physicalSourceGroup = { status, canonicalPath, members };
+    const metas = (canonicalPath ? [canonicalPath] : files).map(file => ({ file, id: "shared", idSource: "session_meta", cwd: oldPath, physicalSourceGroup }));
+    return { files, states: selectionStatesByFile(metas), reads: () => memberReads };
+  };
+  const conflict = states("PRESENT_BUT_UNLINKED", "");
+  assert.deepEqual([...conflict.states.keys()], conflict.files);
+  assert.ok([...conflict.states.values()].every(state => state.unresolved && !state.selectable));
+  assert.equal(conflict.reads(), 0, "files of an unresolved group are already listed one by one");
+  for (const status of ["IDENTICAL_DUPLICATE_SOURCE", "CHAIN_VALID"]) {
+    const joined = states(status, "rollout-7.jsonl");
+    assert.deepEqual([...joined.states.keys()].sort(), [...joined.files].sort(), status);
+    assert.ok([...joined.states.values()].every(state => state.selectable));
+    assert.equal(joined.reads(), 50, status);
+  }
 });
