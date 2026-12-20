@@ -212,7 +212,8 @@ for (const exportProfile of ["readable", "complete"]) {
         const row = rows.get(file);
         assert.ok((await fs.stat(path.join(result.outputDirectory, row.pdf_file))).size > 0);
         const zip = await JSZip.loadAsync(await fs.readFile(path.join(result.outputDirectory, row.docx_file)));
-        const document = (await zip.file("word/document.xml").async("string")).replace(/<[^>]+>/g, "");
+        const xml = await zip.file("word/document.xml").async("string");
+        const document = Array.from(xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g), (match) => match[1]).join("");
         assert.ok(document.includes(`Session ID: ${key}`) && document.includes(text), name);
         assert.equal(document.includes("Recorded session ID: "), shown[name] !== null, name);
         if (shown[name]) assert.ok(document.includes(`Recorded session ID: ${shown[name]}`), name);
