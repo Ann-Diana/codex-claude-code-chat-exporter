@@ -707,7 +707,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   }
   assertSelectedSourceRelations(selected);
   const compressedSources = new Map();
-  selected = await resolveRecordedSessionIds(selected, physicalInventory.registryEntries, compressedSources, context);
+  selected = await resolveRecordedSessionIds(selected, { registryEntries: physicalInventory.registryEntries, shadowedFiles, compressedSources, context });
   const allowedProjects = new Set([...selected.map(entry => entry.cwd), ...(args["history-project"] || [])].map(historyProjectIdentity).filter(Boolean));
   async function authorizePredecessor(entry) {
     if (exportAll) return;
@@ -2971,14 +2971,14 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
 // none. A fork can repeat the metadata of its ancestors: their IDs are not its own.
 function adoptRecordedSessionId(meta, payload, ancestorIds) {
   const id = payload.id || payload.session_id || "";
-  if (id && !ancestorIds.has(id)) {
+  if (id && !ancestorIds.has(comparableSessionId(id))) {
     meta.id = id;
     meta.session_id = payload.session_id || id;
     meta.idSource = "session_meta";
     return;
   }
   for (const ancestor of [payload.forked_from_id, payload.parent_thread_id, payload.source?.subagent?.thread_spawn?.parent_thread_id]) {
-    if (ancestor) ancestorIds.add(ancestor);
+    if (ancestor) ancestorIds.add(comparableSessionId(ancestor));
   }
 }
 
@@ -3066,27 +3066,42 @@ async function withRecordedSessionId(meta, context) {
 }
 
 // Only selected sessions are read to the end for their ID. The inventory has not
-// compared files that name an ID late with other files of that ID. Such a file has
-// no ID in its name, so no history chain can link it: sharing the ID is a conflict.
-async function resolveRecordedSessionIds(selected, registryEntries, compressedSources, context) {
-  const groupsByKey = new Map();
-  const addGroup = (meta) => {
-    const key = threadGroupKey(meta);
-    const groups = groupsByKey.get(key) || new Set();
-    groups.add(meta.physicalSourceGroup);
-    groupsByKey.set(key, groups);
-    return groups.size;
-  };
-  for (const entry of registryEntries) if (!hasInventedId(entry)) addGroup(entry);
+// compared files that name an ID late with other files of that ID, so the same
+// check of their relation runs here. Identical copies become one session.
+async function resolveRecordedSessionIds(selected, { registryEntries, shadowedFiles, compressedSources, context }) {
   const resolved = [];
+  const lateByKey = new Map();
   for (const meta of selected) {
     throwIfExportAborted(context.abortSignal);
-    const source = hasInventedId(meta) ? await verifyCompressedSource(meta, compressedSources, context.abortSignal) : meta;
+    const invented = hasInventedId(meta);
+    const source = invented ? await verifyCompressedSource(meta, compressedSources, context.abortSignal) : meta;
     const recorded = await withRecordedSessionId(source, context);
-    if (hasInventedId(meta) && recorded.id && addGroup(recorded) > 1) throw unresolvedSourceRelation(recorded, "PRESENT_BUT_UNLINKED");
     resolved.push(recorded);
+    if (!invented || !recorded.id) continue;
+    const key = threadGroupKey(recorded);
+    lateByKey.set(key, [...(lateByKey.get(key) || []), recorded]);
   }
-  return resolved;
+  const groupByCanonicalFile = new Map();
+  const represented = new Set();
+  for (const [key, late] of lateByKey) {
+    const sources = registryEntries.flatMap((entry) => {
+      const owner = late.find((meta) => meta.physicalSourceGroup === entry.physicalSourceGroup);
+      if (owner) return [{ ...entry, id: owner.id, session_id: owner.session_id, idSource: owner.idSource }];
+      return threadGroupKey(entry) === key ? [entry] : [];
+    });
+    if (new Set(sources.map((entry) => entry.physicalSourceGroup)).size === 1) continue;
+    const { metas } = await analyzePhysicalSourceInventory(sources, context.abortSignal, shadowedFiles);
+    assertSelectedSourceRelations(metas);
+    const [canonical] = metas;
+    // A source outside the selection never takes the place of a selected one.
+    if (!selected.some((meta) => meta.file === canonical.file)) throw unresolvedSourceRelation(late[0], "PRESENT_BUT_UNLINKED");
+    groupByCanonicalFile.set(canonical.file, canonical.physicalSourceGroup);
+    for (const { file } of sources) if (file !== canonical.file) represented.add(file);
+  }
+  return resolved.filter((meta) => !represented.has(meta.file)).map((meta) => {
+    const physicalSourceGroup = groupByCanonicalFile.get(meta.file);
+    return physicalSourceGroup ? { ...meta, physicalSourceGroup } : meta;
+  });
 }
 
 function readTopLevelJsonEventType(line) {
@@ -3289,10 +3304,17 @@ function hasInventedId(meta) {
   return meta.idSource === "metadata_fallback";
 }
 
-// Files without an ID can only be copies of each other, so their content hash
-// groups them if a complete read already supplied it.
+// IDs that differ only in case name the same session. This form is for
+// comparison only: archives and messages keep the recorded spelling.
+function comparableSessionId(id) {
+  return String(id).toLowerCase();
+}
+
+// An invented ID may equal an ID that another file records, so each has its own
+// kind of key. Files without an ID can only be copies of each other: their
+// content hash groups them if a complete read already supplied it.
 function threadGroupKey(meta) {
-  if (meta.id) return `thread:${String(meta.id).toLowerCase()}`;
+  if (meta.id) return `${hasInventedId(meta) ? "provisional" : "thread"}:${comparableSessionId(meta.id)}`;
   return meta.fileSha256 ? `content:${meta.fileSha256}` : `path:${normalizePathForCompare(meta.file)}`;
 }
 
@@ -3342,7 +3364,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
       continue;
     }
     const members = [];
-    for (const meta of values) members.push({ meta, proof: await stablePhysicalSourceDigest(meta, abortSignal) });
+    for (const meta of values) members.push({ meta, proof: physicalGroupMember(meta, meta.file)?.proof || await stablePhysicalSourceDigest(meta, abortSignal) });
     const bySignature = new Map();
     for (const member of members) {
       const signature = `${member.proof.sizeBytes}:${member.proof.sha256}`;
@@ -3352,7 +3374,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
     }
     // No ID is known here, so only byte-identical files belong together. An ID that a
     // later record names is compared in resolveRecordedSessionIds after the selection.
-    if (bySignature.size > 1 && values.every(hasInventedId)) {
+    if (bySignature.size > 1 && hasInventedId(values[0])) {
       for (const [signature, equivalent] of bySignature) {
         const attached = attachIdenticalSources(`${key}:${signature}`, equivalent);
         metas.push(attached.canonical);

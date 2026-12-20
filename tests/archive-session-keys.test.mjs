@@ -95,13 +95,13 @@ function sessions() {
 async function createHome(list, { compressed = false } = {}) {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "codex-archive-keys-")));
   const codexHome = path.join(temp, "home");
-  await fs.mkdir(path.join(codexHome, "sessions"), { recursive: true });
   const sources = new Map();
-  for (const { file, rows } of list) {
+  for (const { file, rows, folder = "sessions" } of list) {
     const bytes = compressed ? zlib.zstdCompressSync(Buffer.from(jsonl(rows))) : Buffer.from(jsonl(rows));
     const name = compressed ? `${file}.zst` : file;
     sources.set(name, bytes);
-    await fs.writeFile(path.join(codexHome, "sessions", name), bytes);
+    await fs.mkdir(path.join(codexHome, folder), { recursive: true });
+    await fs.writeFile(path.join(codexHome, folder, name), bytes);
   }
   return { temp, codexHome, sources, cleanup: () => fs.rm(temp, { recursive: true, force: true }) };
 }
@@ -318,53 +318,114 @@ async function inEverySelection(codexHome, temp, run) {
   }
 }
 
+async function refusesEverywhere(list, compressed) {
+  const home = await createHome(list, { compressed });
+  try {
+    await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
+      await assert.rejects(exportArchive(options), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" }, label);
+      assert.deepEqual(await fs.readdir(options.outputDirectory), [], `${label}: no archive is written`);
+    });
+  } finally { await home.cleanup(); }
+}
+
+// `canonical` lists the sessions of the archive; the other files are identical copies.
+async function exportsEverywhere(list, compressed, { canonical = list } = {}) {
+  const suffix = compressed ? ".zst" : "";
+  const expected = canonical.map((session) => session.source === "" ? { ...session, key: keyForFile(session.file + suffix) } : session);
+  const home = await createHome(list, { compressed });
+  try {
+    await inEverySelection(home.codexHome, home.temp, async (options, { label, complete }) => {
+      const { manifest } = await checkArchive(await exportArchive(options), expected, { complete, sources: home.sources, suffix });
+      if (canonical === list) return;
+      const [session] = expected;
+      const copies = list.map(({ file, folder = "sessions" }) => [`${folder}/${file}${suffix}`, file === session.file ? "CANONICAL_SOURCE" : "IDENTICAL_DUPLICATE_SOURCE", session.source ?? session.key, manifest.sessions[0].session_id]);
+      assert.deepEqual(manifest.coverage.physical_sources.map((source) => [`${source.source_root}/${source.source_relative_path}`, source.usages[0].relation_status, source.thread_id, source.usages[0].logical_thread_id]).sort(), copies.sort(), label);
+    });
+  } finally { await home.cleanup(); }
+}
+
+const ANCESTOR_FIELDS = {
+  forked_from_id: (id) => ({ forked_from_id: id }),
+  parent_thread_id: (id) => ({ parent_thread_id: id }),
+  "thread_spawn.parent_thread_id": (id) => ({ source: { subagent: { thread_spawn: { parent_thread_id: id, depth: 1 } } }, thread_source: "subagent" }),
+};
+
 for (const compressed of FORMS) {
   const kind = compressed ? "compressed" : "plain";
   for (const [name, list] of Object.entries(RELATIONS)) {
-    test(`conflict, ${kind}: ${name}`, async () => {
-      const home = await createHome(list, { compressed });
-      try {
-        await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
-          await assert.rejects(exportArchive(options), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" }, label);
-          assert.deepEqual(await fs.readdir(options.outputDirectory), [], `${label}: no archive is written`);
-        });
-      } finally { await home.cleanup(); }
-    });
+    test(`conflict, ${kind}: ${name}`, () => refusesEverywhere(list, compressed));
   }
 
-  const suffix = compressed ? ".zst" : "";
-  const withKeys = (list) => list.map((session) => session.source === "" ? { ...session, key: keyForFile(session.file + suffix) } : session);
   for (const [name, list] of Object.entries(SEPARATE)) {
-    test(`separate sessions, ${kind}: ${name}`, async () => {
-      const home = await createHome(list, { compressed });
-      try {
-        await inEverySelection(home.codexHome, home.temp, async (options, { complete }) => {
-          await checkArchive(await exportArchive(options), withKeys(list), { complete, sources: home.sources, suffix });
-        });
-      } finally { await home.cleanup(); }
-    });
+    test(`separate sessions, ${kind}: ${name}`, () => exportsEverywhere(list, compressed));
   }
 
   test(`byte-identical copies, ${kind}: one session, with and without a late ID`, async () => {
     for (const ids of [[], ["late"]]) {
       const copies = ["a", "b"].map((letter) => relationFile(letter, ids, { same: true, expected: ids.length ? "late" : null }));
-      const home = await createHome(copies, { compressed });
-      try {
-        await inEverySelection(home.codexHome, home.temp, async (options, { label, complete }) => {
-          const { manifest } = await checkArchive(await exportArchive(options), withKeys(copies.slice(1)), { complete, sources: home.sources, suffix });
-          assert.deepEqual(manifest.coverage.physical_sources.map((source) => source.usages[0].relation_status).sort(), ["CANONICAL_SOURCE", "IDENTICAL_DUPLICATE_SOURCE"], label);
-        });
-      } finally { await home.cleanup(); }
+      await exportsEverywhere(copies, compressed, { canonical: copies.slice(1) });
     }
   });
 
   test(`a history chain, ${kind}: still exported next to a late ID`, async () => {
     const list = [...sessions().filter(({ name }) => ["parent", "child"].includes(name)), relationFile("a", ["late-a"], { expected: "late-a" })];
-    const home = await createHome(list, { compressed });
+    await exportsEverywhere(list, compressed);
+  });
+
+  for (const [field, ancestorIn] of Object.entries(ANCESTOR_FIELDS)) {
+    const fork = (letter, named, ids, expected) => ({ ...relationFile(letter, ids, { first: meta(undefined, START, ancestorIn(named)), expected }), models: undefined });
+    const [lower, upper, mixed] = ["abcdef12-1111-4111-8111-111111111111", "ABCDEF12-1111-4111-8111-111111111111", "AbCdEf12-1111-4111-8111-111111111111"];
+    test(`ancestor in ${field}, ${kind}: its ID is recognised in any case`, () => exportsEverywhere([
+      fork("a", lower, [upper, "Own-A"], "Own-A"),
+      fork("b", upper, [lower, "own-B"], "own-B"),
+      fork("c", mixed, [lower, upper, mixed, "oWn-C"], "oWn-C"),
+      fork("d", lower, [upper], null),
+      relationFile("e", [lower], { first: null, expected: lower }),
+    ], compressed));
+    test(`ancestor in ${field}, ${kind}: another file with the own ID stays a conflict`, () => refusesEverywhere([
+      fork("a", lower, [upper, "Own-A"]),
+      relationFile("b", ["own-a"], { first: null }),
+    ], compressed));
+  }
+
+  // The file name of one copy gives the ID that the other copy names only late.
+  const named = (letter, ids, extra) => ({ ...relationFile(letter, ids, { same: true, expected: uuid(1) }), file: uuidFile(1), ...extra });
+  const renamed = (letter, ids, extra) => ({ ...relationFile(letter, ids, { same: true, expected: uuid(1) }), ...extra });
+  const archived = { folder: "archived_sessions" };
+  for (const [name, canonical, copies] of [
+    ["both active", renamed("x", [uuid(1)]), [named("y", [uuid(1)])]],
+    ["the renamed one archived", named("y", [uuid(1)]), [renamed("x", [uuid(1)], archived)]],
+    ["the named one archived", renamed("x", [uuid(1)]), [named("y", [uuid(1)], archived)]],
+    ["three files", renamed("x", [uuid(1)]), [named("y", [uuid(1)]), renamed("w", [uuid(1)])]],
+  ]) {
+    test(`byte-identical copies, ${kind}: ID in one file name and late in the other, ${name}`, () => exportsEverywhere([canonical, ...copies], compressed, { canonical: [canonical] }));
+  }
+  test(`conflict, ${kind}: ID in one file name and late in the other, different content`, () => refusesEverywhere([named("a", [uuid(1)]), relationFile("b", [uuid(1)])], compressed));
+  test(`conflict, ${kind}: two identical copies and a different file with the same ID`, async () => {
+    for (const other of [relationFile("b", [uuid(1)]), relationFile("b", [uuid(1)], { first: null })]) {
+      await refusesEverywhere([named("a", [uuid(1)]), renamed("x", [uuid(1)]), other], compressed);
+    }
+  });
+  test(`separate sessions, ${kind}: identical bytes, but another ID in each file name`, () => exportsEverywhere([
+    named("a", [uuid(3)]),
+    named("a", [uuid(3)], { file: uuidFile(2), key: uuid(2) }),
+    renamed("x", [uuid(3)], { key: uuid(3) }),
+  ], compressed));
+
+  test(`a recorded ID may equal the provisional ID of another file, ${kind}`, async () => {
+    const probe = await createHome([relationFile("a", [])], { compressed });
+    const { id: provisional, idSource } = await readSessionDiscoveryMeta(path.join(probe.codexHome, "sessions", [...probe.sources.keys()][0])).finally(() => probe.cleanup());
+    assert.equal(idSource, "metadata_fallback");
+    const real = relationFile("b", [provisional], { first: null, expected: provisional });
+    await exportsEverywhere([relationFile("a", [], { expected: null }), real], compressed);
+    await exportsEverywhere([relationFile("a", ["late-a"], { expected: "late-a" }), real], compressed);
+    await exportsEverywhere([relationFile("a", [], { expected: null }), real, relationFile("c", [], { expected: null })], compressed);
+    await refusesEverywhere([relationFile("a", [provisional]), real], compressed);
+
+    const home = await createHome([relationFile("a", []), real], { compressed });
     try {
-      await inEverySelection(home.codexHome, home.temp, async (options, { complete }) => {
-        await checkArchive(await exportArchive(options), list, { complete, sources: home.sources, suffix });
-      });
+      const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), scope: "sessions", sessionIds: [provisional] });
+      await checkArchive(result, [real], { complete: true, sources: home.sources, suffix: compressed ? ".zst" : "" });
     } finally { await home.cleanup(); }
   });
 }
@@ -431,6 +492,18 @@ test("choosing a project reads no session content, and an export reads only the 
     assert.deepEqual(beforeChoice.sort(), hashes);
     for (const { file } of foreign) assert.deepEqual(all.filter((entry) => entry.endsWith(file)), [`hash ${file}`], "another project's session is not parsed");
     for (const { file } of own) assert.ok(all.includes(`content ${file}`));
+  } finally { await home.cleanup(); }
+});
+
+test("comparing an identical copy hashes foreign files, but does not parse them", async () => {
+  const first = meta(undefined, START);
+  const rows = [first, meta(uuid(1), START), message("TEXT.", START)];
+  // Same ID as the selected session, but recorded for another project.
+  const foreign = { file: uuidFile(1), rows: [meta(undefined, START, { cwd: OTHER }), message("OTHER.", START)] };
+  const home = await createHome([{ file: "rollout-a.jsonl", rows }, foreign]);
+  try {
+    const streams = await recordStreams(() => assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), workspacePath: PROJECT }), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" }));
+    assert.deepEqual(streams.filter((entry) => entry.endsWith(foreign.file)), [`hash ${foreign.file}`]);
   } finally { await home.cleanup(); }
 });
 
