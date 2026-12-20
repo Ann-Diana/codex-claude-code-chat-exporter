@@ -8,12 +8,13 @@ The latest published release is `v0.4.0`, dated 2026-09-23.
 
 ### VS Code extension candidate 0.2.39
 
-- Add **Single Sessions…** for Codex and Claude Code. Search the list, select one or more chats and export only those. Both command-line tools accept `--session <id>`, and the Claude Code tool now also offers `--list-sessions`.
-- Export Codex sessions whose recorded ID is missing or cannot be stored in the archive. One such session previously stopped a project or all-sessions export. It now gets a derived ID; a recorded ID stays visible in the manifest and reading views. Repeating a command-line export into an existing archive with such sessions can require a new, empty folder.
-- Find a Codex session ID that is named only in a later record. Identical copies are exported once, and conflicting files with the same ID stop the export.
+- Add **Single Sessions…** for Codex and Claude Code. Search the list, select one or more chats and export only those. Codex sessions marked “no usable ID” can still be exported with their project or with **All Sessions**.
+- Export single sessions from the command line with `--session <key>`; repeat it for more. Both tools show the exact key with `--list-sessions`, which is new for Claude Code. A Claude Code key can also contain the project folder.
+- Export Codex sessions whose ID is missing or cannot be used in the archive. One such session previously stopped a whole project or all-sessions export. A recorded ID stays visible in the manifest and reading views. Repeating a command-line export into an older archive with such sessions can require a new, empty folder.
+- Find a Codex session ID that appears only later in the file. Identical copies are exported once, and conflicting files with the same ID stop the export.
 - Show invisible direction marks in session titles and recorded paths as readable codes, distinct from the same code typed as text.
-- Ask for a Marketplace rating after the third successful export, at most three times in total. Only a local counter and your choice are stored, and nothing is sent.
-- Show typical uses and an example of the export results in the extension README. Update GitHub links for the renamed repository.
+- Ask for a Marketplace rating after the third successful export, at most three times in total. The reminder state stays local. Only **Rate** opens the Marketplace.
+- Show typical uses, an example of the export results and the current export choices in the extension README. Update GitHub links for the renamed repository.
 
 ### VS Code extension candidate 0.2.38
 

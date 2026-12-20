@@ -91,7 +91,7 @@ DOCX, PDF or both can be added to any profile. Both document formats are rendere
 
 1. Choose the export scope.
 
-   ![VS Code scope picker with Current Workspace, project history and all sessions](images/01-scope-picker.png)
+   ![VS Code scope picker with Current Workspace, Project from Codex history, Single Sessions and All Sessions](images/01-scope-picker.png)
 
 2. If needed, choose an exact project identity from Codex history.
 
