@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.39
+
+- Add **Single Sessions…** for Codex and Claude Code. Search the list, select one or more chats and export only those. Both command-line tools accept `--session <id>`, and the Claude Code tool now also offers `--list-sessions`.
+- Export Codex sessions whose recorded ID is missing or cannot be stored in the archive. One such session previously stopped a project or all-sessions export. It now gets a derived ID; a recorded ID stays visible in the manifest and reading views. Repeating a command-line export into an existing archive with such sessions can require a new, empty folder.
+- Find a Codex session ID that is named only in a later record. Identical copies are exported once, and conflicting files with the same ID stop the export.
+- Show invisible direction marks in session titles and recorded paths as readable codes, distinct from the same code typed as text.
+- Ask for a Marketplace rating after the third successful export, at most three times in total. Only a local counter and your choice are stored, and nothing is sent.
+- Show typical uses and an example of the export results in the extension README. Update GitHub links for the renamed repository.
+
 ## 0.2.38
 
 - Verify the local target of Claude Code home and its parent links before listing or exporting sessions. Stop project selection with an explanation if the complete display would exceed its limits.
