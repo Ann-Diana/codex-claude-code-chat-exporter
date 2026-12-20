@@ -677,8 +677,6 @@ async function runCommandInternal(context, { print, profiler, runState }) {
     return { parsedEntries: parsedEntries.length, sessions: metas.length, locations, scannedFiles: parsedEntries.length, sessionCount: metas.length, warningCount };
   }
 
-  const historyRegistry = await createHistoryRegistry(physicalInventory.registryEntries, context.abortSignal);
-
   let exactSelection = !exportAll && (context.exactProjectMatch || context.sessionSelection);
   let selected = context.sessionSelection
     ? await selectRecordedSessions(metas, physicalInventory.registryEntries, titleIndex, context)
@@ -707,7 +705,9 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   }
   assertSelectedSourceRelations(selected);
   const compressedSources = new Map();
-  selected = await resolveRecordedSessionIds(selected, { registryEntries: physicalInventory.registryEntries, shadowedFiles, compressedSources, context });
+  const resolution = await resolveRecordedSessionIds(selected, { registryEntries: physicalInventory.registryEntries, shadowedFiles, compressedSources, context });
+  selected = resolution.selected;
+  const historyRegistry = await createHistoryRegistry(resolution.registryEntries, context.abortSignal);
   const allowedProjects = new Set([...selected.map(entry => entry.cwd), ...(args["history-project"] || [])].map(historyProjectIdentity).filter(Boolean));
   async function authorizePredecessor(entry) {
     if (exportAll) return;
@@ -3067,7 +3067,8 @@ async function withRecordedSessionId(meta, context) {
 
 // Only selected sessions are read to the end for their ID. The inventory has not
 // compared files that name an ID late with other files of that ID, so the same
-// check of their relation runs here. Identical copies become one session.
+// check of their relation runs here. Identical copies become one session. The
+// returned registry entries carry the new groups, so history segments know them.
 async function resolveRecordedSessionIds(selected, { registryEntries, shadowedFiles, compressedSources, context }) {
   const resolved = [];
   const lateByKey = new Map();
@@ -3081,7 +3082,7 @@ async function resolveRecordedSessionIds(selected, { registryEntries, shadowedFi
     const key = threadGroupKey(recorded);
     lateByKey.set(key, [...(lateByKey.get(key) || []), recorded]);
   }
-  const groupByCanonicalFile = new Map();
+  const regrouped = new Map();
   const represented = new Set();
   for (const [key, late] of lateByKey) {
     const sources = registryEntries.flatMap((entry) => {
@@ -3090,18 +3091,22 @@ async function resolveRecordedSessionIds(selected, { registryEntries, shadowedFi
       return threadGroupKey(entry) === key ? [entry] : [];
     });
     if (new Set(sources.map((entry) => entry.physicalSourceGroup)).size === 1) continue;
-    const { metas } = await analyzePhysicalSourceInventory(sources, context.abortSignal, shadowedFiles);
-    assertSelectedSourceRelations(metas);
-    const [canonical] = metas;
+    const related = await analyzePhysicalSourceInventory(sources, context.abortSignal, shadowedFiles);
+    assertSelectedSourceRelations(related.metas);
+    const [canonical] = related.metas;
     // A source outside the selection never takes the place of a selected one.
     if (!selected.some((meta) => meta.file === canonical.file)) throw unresolvedSourceRelation(late[0], "PRESENT_BUT_UNLINKED");
-    groupByCanonicalFile.set(canonical.file, canonical.physicalSourceGroup);
-    for (const { file } of sources) if (file !== canonical.file) represented.add(file);
+    for (const entry of related.registryEntries) {
+      regrouped.set(entry.file, entry);
+      if (entry.file !== canonical.file) represented.add(entry.file);
+    }
   }
-  return resolved.filter((meta) => !represented.has(meta.file)).map((meta) => {
-    const physicalSourceGroup = groupByCanonicalFile.get(meta.file);
-    return physicalSourceGroup ? { ...meta, physicalSourceGroup } : meta;
-  });
+  return {
+    selected: resolved.filter((meta) => !represented.has(meta.file)).map((meta) => (
+      regrouped.has(meta.file) ? { ...meta, physicalSourceGroup: regrouped.get(meta.file).physicalSourceGroup } : meta
+    )),
+    registryEntries: registryEntries.map((entry) => regrouped.get(entry.file) || entry),
+  };
 }
 
 function readTopLevelJsonEventType(line) {
@@ -3229,6 +3234,13 @@ function preferredPhysicalSource(values) {
   })[0];
 }
 
+// Any of several identical files can stand for the others. A paginated continuation
+// also needs a rollout ID, which only the file name gives: copies without one yield.
+function canonicalIdenticalSource(metas) {
+  const named = metas.filter((meta) => meta.historyBase && meta.rolloutId);
+  return preferredPhysicalSource(named.length ? named : metas);
+}
+
 async function stablePhysicalSourceDigest(meta, abortSignal) {
   throwIfExportAborted(abortSignal);
   const before = await fsp.stat(meta.file, { bigint: true });
@@ -3335,7 +3347,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
     shadowedSources: Object.freeze(shadowedByPlain.get(normalizePathForCompare(member.meta.file)) || []),
   });
   const attachIdenticalSources = (key, members) => {
-    const canonical = preferredPhysicalSource(members.map((member) => member.meta));
+    const canonical = canonicalIdenticalSource(members.map((member) => member.meta));
     const group = Object.freeze({
       key,
       ...(members.length === 1 ? { status: "SINGLE_SOURCE" } : { status: "IDENTICAL_DUPLICATE_SOURCE", selectionRule: "ACTIVE_THEN_TIMESTAMP_THEN_PATH_AFTER_FULL_BYTE_IDENTITY" }),
@@ -3390,7 +3402,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
     }
     const equivalenceClasses = [...bySignature.values()].map((equivalent) => Object.freeze({
       members: Object.freeze(equivalent),
-      meta: preferredPhysicalSource(equivalent.map((member) => member.meta)),
+      meta: canonicalIdenticalSource(equivalent.map((member) => member.meta)),
     }));
     const graph = internalSourceGraph(equivalenceClasses);
     const canonical = graph.terminal?.meta || null;

@@ -430,6 +430,154 @@ for (const compressed of FORMS) {
   });
 }
 
+// One paginated session: a parent file and its continuation, each with a message
+// and an image. The parent is referenced to its end. `late` names the ID only in
+// the second record. A copy has the same bytes, but no ID in its file name.
+const THREAD = uuid(4);
+const CONTINUATION = uuid(5);
+const FORK = uuid(6);
+const PARENT_FILE = `rollout-2026-08-01T10-00-00-${THREAD}.jsonl`;
+const CONTINUATION_FILE = `rollout-2026-08-01T11-00-00-${THREAD}_${CONTINUATION}.jsonl`;
+const archivedSource = { folder: "archived_sessions" };
+const ordered = (rows, start) => rows.map((row, index) => ({ ordinal: start + index, ...row }));
+function parentSource({ late = true, text = "MARKER_PARENT.", ...extra } = {}) {
+  const paginated = { history_mode: "paginated" };
+  return { file: PARENT_FILE, rows: ordered([meta(late ? undefined : THREAD, START, paginated), meta(THREAD, START, paginated), message(text, START, [RED], "user")], 0), ...extra };
+}
+function continuationSource({ id = THREAD, late = false, cwd = PROJECT, text = "MARKER_CONTINUATION.", parent = parentSource(), ...extra } = {}) {
+  const paginated = { cwd, history_mode: "paginated", history_base: { thread_id: THREAD, end_ordinal_exclusive: 3, end_byte_offset: Buffer.byteLength(jsonl(parent.rows)) } };
+  return { file: CONTINUATION_FILE, rows: ordered([meta(late ? undefined : id, LATER, paginated), ...(late ? [meta(id, LATER, { cwd })] : []), message(text, LATER, [GRAY], "user")], 3), ...extra };
+}
+const copyOf = (source, file, extra) => ({ ...source, file, folder: undefined, ...extra });
+const place = ({ file, folder = "sessions" }, suffix) => `${folder}/${file}${suffix}`;
+const count = (text, part) => text.split(part).length - 1;
+
+// `relations` lists every physical source as [source, relation, records, canonical source].
+async function checkChain(result, { relations, parent, sources, suffix, complete, label }, key = THREAD) {
+  const root = result.outputDirectory;
+  const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
+  const assets = JSON.parse(await fs.readFile(result.assetManifestPath, "utf8"));
+  const row = manifest.sessions.find((session) => session.session_id === key);
+  const { coverage } = manifest;
+  const pathById = new Map(coverage.physical_sources.map((source) => [source.source_id, `${source.source_root}/${source.source_relative_path}`]));
+  const actual = coverage.physical_sources.flatMap((source) => source.usages.filter((usage) => usage.logical_thread_id === key).map((usage) => [
+    pathById.get(source.source_id), usage.relation_status, usage.read_ranges.reduce((sum, range) => sum + range.record_count, 0), pathById.get(usage.canonical_source_id) || null,
+  ]));
+  const expected = relations.map(([source, relation, records, canonical]) => [place(source, suffix), relation, records, canonical ? place(canonical, suffix) : null]);
+  assert.deepEqual(actual.sort(), expected.sort(), `${label}: physical sources`);
+  const thread = coverage.logical_threads.find((entry) => entry.session_id === key);
+  assert.equal(thread.physical_source_ids.length, relations.length, label);
+  assert.equal(thread.outer_records.total, relations.reduce((sum, [, , records]) => sum + records, 0), `${label}: outer records`);
+  assert.equal(thread.reconstruction.status, "CHAIN_VALID", label);
+
+  const [selected] = relations.find(([, relation]) => relation === "CANONICAL_SOURCE");
+  assert.equal(`${row.source_root}/${row.source_relative_path}`, place(selected, suffix), label);
+  const parentBytes = Buffer.from(jsonl(parent.rows));
+  const closure = manifest.history_reference_closure.filter((entry) => entry.session_id === key);
+  assert.deepEqual(closure.map(({ segments }) => segments.map((segment) => [segment.rollout_id, segment.thread_id, `${segment.source_root}/${segment.source_relative_path}`, segment.end_ordinal_exclusive, segment.end_byte_offset, segment.prefix_sha256])),
+    [[[THREAD, THREAD, place(parent, suffix), 3, parentBytes.length, sha256(parentBytes)]]], `${label}: history closure`);
+  const [segment] = closure[0].segments;
+  if (complete) {
+    assert.ok((await fs.readFile(path.join(root, row.raw_export_file))).equals(sources.get(selected.file + suffix)), `${label}: Raw is byte-identical`);
+    if (segment.snapshot_kind === "DERIVED_EXACT_PREFIX") assert.ok((await fs.readFile(path.join(root, segment.snapshot_file))).equals(parentBytes), `${label}: stored prefix`);
+    else assert.equal(segment.snapshot_kind, "SELECTED_FULL_SOURCE", label);
+  } else assert.equal(segment.snapshot_kind, "NOT_INCLUDED", label);
+  const uses = assets.assets.flatMap((asset) => asset.uses.filter((use) => use.session_id === key).map(() => asset.sha256));
+  assert.deepEqual(uses.sort(), [RED, GRAY].map((image) => sha256(Buffer.from(image, "base64"))).sort(), `${label}: every image once`);
+  if (manifest.formats.markdown === true) {
+    const markdown = await fs.readFile(path.join(root, row.markdown_file), "utf8");
+    for (const text of ["MARKER_PARENT.", "MARKER_CONTINUATION."]) assert.equal(count(markdown, text), 1, `${label}: ${text}`);
+  }
+  return manifest;
+}
+
+async function exportsChain(files, compressed, relations, parent) {
+  const suffix = compressed ? ".zst" : "";
+  const home = await createHome(files, { compressed });
+  try {
+    await inEverySelection(home.codexHome, home.temp, async (options, { label, complete }) => {
+      const manifest = await checkChain(await exportArchive(options), { relations, parent, sources: home.sources, suffix, complete, label });
+      assert.equal(manifest.sessions.length, 1, label);
+      assert.equal(manifest.coverage.physical_sources.length, files.length, label);
+    });
+  } finally { await home.cleanup(); }
+}
+
+for (const compressed of FORMS) {
+  const kind = compressed ? "compressed" : "plain";
+  for (const late of [true, false]) {
+    for (const [name, ofParent, ofCopy] of [["all files active", {}, {}], ["parent archived", archivedSource, {}], ["copy archived", {}, archivedSource]]) {
+      test(`copied parent of a continuation, ${kind}: ${late ? "late" : "early"} ID, ${name}`, async () => {
+        const parent = parentSource({ late, ...ofParent });
+        const copy = copyOf(parent, "rollout-parent-copy.jsonl", ofCopy);
+        const continuation = continuationSource({ parent });
+        await exportsChain([parent, copy, continuation], compressed, [[parent, "REFERENCED_SOURCE", 3], [copy, "IDENTICAL_DUPLICATE_SOURCE", 3, parent], [continuation, "CANONICAL_SOURCE", 2]], parent);
+      });
+    }
+  }
+
+  test(`copied parent of a fork, ${kind}: the copy counts for both sessions`, async () => {
+    const parent = parentSource();
+    const copy = copyOf(parent, "rollout-parent-copy.jsonl");
+    const fork = continuationSource({ id: FORK, parent, file: `rollout-2026-08-01T11-00-00-${FORK}.jsonl` });
+    const suffix = compressed ? ".zst" : "";
+    const home = await createHome([parent, copy, fork], { compressed });
+    try {
+      await inEverySelection(home.codexHome, home.temp, async (options, { label, complete }) => {
+        const relations = [[parent, "REFERENCED_SOURCE", 3], [copy, "IDENTICAL_DUPLICATE_SOURCE", 3, parent], [fork, "CANONICAL_SOURCE", 2]];
+        const { sessions: rows, coverage } = await checkChain(await exportArchive(options), { relations, parent, sources: home.sources, suffix, complete, label }, FORK);
+        assert.deepEqual(rows.map((row) => row.session_id).sort(), [THREAD, FORK], label);
+        assert.equal(coverage.logical_threads.find((entry) => entry.session_id === THREAD).outer_records.total, 6, label);
+        assert.equal(coverage.physical_sources.length, 3, label);
+      });
+    } finally { await home.cleanup(); }
+  });
+
+  test(`copied parent of a continuation, ${kind}: different content stays a conflict`, async () => {
+    for (const late of [true, false]) {
+      const parent = parentSource({ late });
+      await refusesEverywhere([parent, parentSource({ late, text: "MARKER_OTHER.", file: "rollout-parent-copy.jsonl" }), continuationSource({ parent })], compressed);
+    }
+  });
+
+  test(`copied parent of a continuation, ${kind}: a continuation outside the project is not taken over`, async () => {
+    const parent = parentSource();
+    const home = await createHome([parent, copyOf(parent, "rollout-parent-copy.jsonl"), continuationSource({ parent, cwd: OTHER })], { compressed });
+    try {
+      await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
+        if (options.scope === "all") return assert.equal((await exportArchive(options)).rows.length, 1, label);
+        await assert.rejects(exportArchive(options), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" }, label);
+        assert.deepEqual(await fs.readdir(options.outputDirectory), [], `${label}: no archive is written`);
+      });
+    } finally { await home.cleanup(); }
+  });
+
+  // Only a file name gives the rollout ID that a continuation needs.
+  for (const [name, ofContinuation, ofCopy] of [["without a copy", {}, null], ["copy archived", {}, archivedSource], ["original archived", archivedSource, {}], ["both active", {}, {}]]) {
+    test(`copied continuation, ${kind}: ${name}`, async () => {
+      for (const late of [false, true]) {
+        const parent = parentSource({ late: false });
+        const continuation = continuationSource({ parent, late, ...ofContinuation });
+        const copy = ofCopy && copyOf(continuation, "rollout-z-copy.jsonl", ofCopy);
+        const records = late ? 3 : 2;
+        await exportsChain([parent, continuation, ...(copy ? [copy] : [])], compressed, [[parent, "REFERENCED_SOURCE", 3], [continuation, "CANONICAL_SOURCE", records], ...(copy ? [[copy, "IDENTICAL_DUPLICATE_SOURCE", records, continuation]] : [])], parent);
+      }
+    });
+  }
+
+  test(`copied continuation, ${kind}: no file with a rollout ID, or different content, stops the export`, async () => {
+    const parent = parentSource({ late: false });
+    const home = await createHome([parent, continuationSource({ parent, file: "rollout-z-copy.jsonl" })], { compressed });
+    try {
+      await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
+        await assert.rejects(exportArchive(options), { code: "HISTORY_ROLLOUT_ID_INVALID" }, label);
+        assert.deepEqual(await fs.readdir(options.outputDirectory), [], `${label}: no archive is written`);
+      });
+    } finally { await home.cleanup(); }
+    await refusesEverywhere([parent, continuationSource({ parent }), continuationSource({ parent, text: "MARKER_OTHER.", file: "rollout-z-copy.jsonl" })], compressed);
+  });
+}
+
 test("a damaged source stops every export, whether or not its ID is known", async () => {
   for (const damaged of [relationFile("a", ["late"]), relationFile("a", []), relationFile("a", ["early"], { first: null })]) {
     const home = await createHome([damaged, relationFile("b", ["other"])]);
