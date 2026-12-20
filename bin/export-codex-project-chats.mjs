@@ -707,6 +707,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   }
   assertSelectedSourceRelations(selected);
   const compressedSources = new Map();
+  selected = await resolveRecordedSessionIds(selected, physicalInventory.registryEntries, compressedSources, context);
   const allowedProjects = new Set([...selected.map(entry => entry.cwd), ...(args["history-project"] || [])].map(historyProjectIdentity).filter(Boolean));
   async function authorizePredecessor(entry) {
     if (exportAll) return;
@@ -723,7 +724,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   for (const candidate of selected) {
     const meta = await verifyCompressedSource(candidate, compressedSources, context.abortSignal);
     const historyPlan = await resolveHistoryPlan(meta, historyRegistry, context.abortSignal, compressedSources, authorizePredecessor);
-    planned.push({ ...await withRecordedSessionId(meta, context), historyPlan });
+    planned.push({ ...meta, historyPlan });
   }
   selected = planned;
   profiler?.setCounts({ exportedSessions: selected.length });
@@ -1904,6 +1905,7 @@ async function readSessionMeta(file, {
     fileReadStable: false,
   };
   const modelHistoryTracker = createRuntimeModelHistoryTracker({ allowForkInheritance: Boolean(historyPlan?.inherited) });
+  const ancestorIds = new Set();
   for await (const { item, recordNumber, sourceSessionKind, sourceIsChild } of streamLogicalSessionRecords({ file, historyPlan }, {
     ...readerOptions,
     calculateSha256,
@@ -1918,16 +1920,11 @@ async function readSessionMeta(file, {
     if (item.timestamp && (!meta.latestTimestamp || item.timestamp > meta.latestTimestamp)) meta.latestTimestamp = item.timestamp;
     if (item.type === "session_meta" && item.payload) {
       const payloadId = item.payload.id || item.payload.session_id || "";
+      if (!meta.id && sourceIsChild !== false) adoptRecordedSessionId(meta, item.payload, ancestorIds);
       if (!meta.hasSessionMeta) {
         meta.hasSessionMeta = true;
         meta.metadataId = payloadId;
-        if (!meta.id && payloadId) {
-          meta.id = payloadId;
-          meta.session_id = item.payload.session_id || payloadId;
-          meta.idSource = "session_meta";
-        } else if (payloadId && meta.id && payloadId !== meta.id) {
-          meta.metadataIdMismatch = true;
-        }
+        if (payloadId && meta.id && payloadId !== meta.id) meta.metadataIdMismatch = true;
         meta.cwd = item.payload.cwd || meta.cwd;
         meta.timestamp = item.payload.timestamp || item.timestamp || meta.timestamp;
         meta.source = item.payload.source || meta.source;
@@ -2970,6 +2967,21 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
   };
 }
 
+// The first session_meta that names an ID decides, even if an earlier one has
+// none. A fork can repeat the metadata of its ancestors: their IDs are not its own.
+function adoptRecordedSessionId(meta, payload, ancestorIds) {
+  const id = payload.id || payload.session_id || "";
+  if (id && !ancestorIds.has(id)) {
+    meta.id = id;
+    meta.session_id = payload.session_id || id;
+    meta.idSource = "session_meta";
+    return;
+  }
+  for (const ancestor of [payload.forked_from_id, payload.parent_thread_id, payload.source?.subagent?.thread_spawn?.parent_thread_id]) {
+    if (ancestor) ancestorIds.add(ancestor);
+  }
+}
+
 async function readSessionRoutingMeta(file, {
   implementation = SESSION_READER_IMPLEMENTATION.STREAMING,
   readerOptions = {},
@@ -2996,6 +3008,7 @@ async function readSessionRoutingMeta(file, {
     hasSessionMeta: false,
     fileSize: stat?.size || 0,
   };
+  const ancestorIds = new Set();
   for await (const { item } of streamSessionRecords(file, {
     ...readerOptions,
     calculateSha256: true,
@@ -3008,16 +3021,11 @@ async function readSessionRoutingMeta(file, {
     if (type !== "session_meta" && type !== "turn_context") continue;
     if (type === "session_meta" && item.payload) {
       const payloadId = item.payload.id || item.payload.session_id || "";
+      if (!meta.id) adoptRecordedSessionId(meta, item.payload, ancestorIds);
       if (!meta.hasSessionMeta) {
         meta.hasSessionMeta = true;
         meta.metadataId = payloadId;
-        if (!meta.id && payloadId) {
-          meta.id = payloadId;
-          meta.session_id = item.payload.session_id || payloadId;
-          meta.idSource = "session_meta";
-        } else if (payloadId && meta.id && payloadId !== meta.id) {
-          meta.metadataIdMismatch = true;
-        }
+        if (payloadId && meta.id && payloadId !== meta.id) meta.metadataIdMismatch = true;
         meta.cwd = item.payload.cwd || meta.cwd;
         meta.timestamp = item.payload.timestamp || item.timestamp || meta.timestamp;
         meta.source = item.payload.source || meta.source;
@@ -3046,14 +3054,39 @@ async function readSessionRoutingMeta(file, {
 // none. The archive must keep the ID a later record names, or say there is none.
 // A damaged source is left to the export steps, which report it and stop.
 async function withRecordedSessionId(meta, context) {
-  const { id } = meta.idSource === "metadata_fallback"
+  const invented = hasInventedId(meta);
+  const { id } = invented
     ? await readSessionRoutingMeta(meta.file, { implementation: context.readerImplementation, readerOptions: context.readerOptions, abortSignal: context.abortSignal }).catch((error) => {
         if (error?.code !== "SESSION_JSONL_INVALID") throw error;
         return { id: "" };
       })
     : meta;
   const recorded = typeof id === "number" ? String(id) : id || "";
-  return { ...meta, id: recorded, session_id: recorded, ...(meta.idSource === "metadata_fallback" ? { idSource: recorded ? "session_meta" : "" } : {}) };
+  return { ...meta, id: recorded, session_id: recorded, ...(invented ? { idSource: recorded ? "session_meta" : "" } : {}) };
+}
+
+// Only selected sessions are read to the end for their ID. The inventory has not
+// compared files that name an ID late with other files of that ID. Such a file has
+// no ID in its name, so no history chain can link it: sharing the ID is a conflict.
+async function resolveRecordedSessionIds(selected, registryEntries, compressedSources, context) {
+  const groupsByKey = new Map();
+  const addGroup = (meta) => {
+    const key = threadGroupKey(meta);
+    const groups = groupsByKey.get(key) || new Set();
+    groups.add(meta.physicalSourceGroup);
+    groupsByKey.set(key, groups);
+    return groups.size;
+  };
+  for (const entry of registryEntries) if (!hasInventedId(entry)) addGroup(entry);
+  const resolved = [];
+  for (const meta of selected) {
+    throwIfExportAborted(context.abortSignal);
+    const source = hasInventedId(meta) ? await verifyCompressedSource(meta, compressedSources, context.abortSignal) : meta;
+    const recorded = await withRecordedSessionId(source, context);
+    if (hasInventedId(meta) && recorded.id && addGroup(recorded) > 1) throw unresolvedSourceRelation(recorded, "PRESENT_BUT_UNLINKED");
+    resolved.push(recorded);
+  }
+  return resolved;
 }
 
 function readTopLevelJsonEventType(line) {
@@ -3252,16 +3285,15 @@ function internalSourceGraph(members) {
   return { status: "CHAIN_VALID", terminal: terminals[0] };
 }
 
-// Equal first records give equal invented IDs. Files that name an ID later, or
-// cannot be read to the end, stay in the strict check for conflicting sources.
-async function haveNoRecordedId(metas, abortSignal) {
-  if (metas.some((meta) => meta.idSource !== "metadata_fallback")) return false;
-  for (const { file } of metas) {
-    const recorded = await readSessionRoutingMeta(file, { abortSignal }).catch(() => null);
-    throwIfExportAborted(abortSignal);
-    if (!recorded || recorded.id) return false;
-  }
-  return true;
+function hasInventedId(meta) {
+  return meta.idSource === "metadata_fallback";
+}
+
+// Files without an ID can only be copies of each other, so their content hash
+// groups them if a complete read already supplied it.
+function threadGroupKey(meta) {
+  if (meta.id) return `thread:${String(meta.id).toLowerCase()}`;
+  return meta.fileSha256 ? `content:${meta.fileSha256}` : `path:${normalizePathForCompare(meta.file)}`;
 }
 
 async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntries = []) {
@@ -3293,7 +3325,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
   };
   const grouped = new Map();
   for (const meta of entries) {
-    const key = meta.id ? `thread:${String(meta.id).toLowerCase()}` : `path:${normalizePathForCompare(meta.file)}`;
+    const key = threadGroupKey(meta);
     const values = grouped.get(key) || [];
     values.push(meta);
     grouped.set(key, values);
@@ -3318,8 +3350,9 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
       equivalent.push(member);
       bySignature.set(signature, equivalent);
     }
-    // Without any recorded ID there is no shared ID: only byte-identical files belong together.
-    if (bySignature.size > 1 && await haveNoRecordedId(values, abortSignal)) {
+    // No ID is known here, so only byte-identical files belong together. An ID that a
+    // later record names is compared in resolveRecordedSessionIds after the selection.
+    if (bySignature.size > 1 && values.every(hasInventedId)) {
       for (const [signature, equivalent] of bySignature) {
         const attached = attachIdenticalSources(`${key}:${signature}`, equivalent);
         metas.push(attached.canonical);
@@ -3359,9 +3392,11 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
 
 function assertSelectedSourceRelations(selected) {
   const failed = selected.find((meta) => UNRESOLVED_SOURCE_STATUSES.has(meta.physicalSourceGroup?.status));
-  if (!failed) return;
-  const status = failed.physicalSourceGroup.status;
-  throw new ExportError("PHYSICAL_SOURCE_RELATION_UNRESOLVED", `Physical sources for session ${failed.id || path.basename(failed.file)} cannot be reconstructed safely: ${status}`, { relationStatus: status });
+  if (failed) throw unresolvedSourceRelation(failed, failed.physicalSourceGroup.status);
+}
+
+function unresolvedSourceRelation(failed, status) {
+  return new ExportError("PHYSICAL_SOURCE_RELATION_UNRESOLVED", `Physical sources for session ${failed.id || path.basename(failed.file)} cannot be reconstructed safely: ${status}`, { relationStatus: status });
 }
 
 function createSessionEventClassifier() {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import zlib from "node:zlib";
 
 import JSZip from "jszip";
 
-import { INCOMPLETE_MARKER_NAME, exportArchive } from "../bin/export-codex-project-chats.mjs";
+import { INCOMPLETE_MARKER_NAME, exportArchive, readSessionDiscoveryMeta, summarizeRecordedSources } from "../bin/export-codex-project-chats.mjs";
 import { assignCodexArchiveKeys } from "../lib/archive-keys.mjs";
 import { normalizeSessionReference } from "../lib/asset-store.mjs";
 
@@ -130,7 +131,7 @@ async function checkArchive(result, expected, { complete, sources, suffix = "" }
   for (const asset of assets.assets) for (const use of asset.uses) usesBySession.get(use.session_id).push(asset.sha256);
 
   for (const session of expected) {
-    const { file, key, source, name, images, text } = session;
+    const { file, key, source, name, images, text, models } = session;
     const row = rows.get(file + suffix);
     if (key) assert.equal(row.session_id, key, name);
     assert.equal(normalizeSessionReference(row.session_id), row.session_id, `${name}: valid archive key`);
@@ -142,17 +143,18 @@ async function checkArchive(result, expected, { complete, sources, suffix = "" }
 
     const hashes = images.map((image) => sha256(Buffer.from(image, "base64"))).sort();
     assert.deepEqual(usesBySession.get(row.session_id).sort(), hashes, `${name}: attachments`);
+    if (models && manifest.formats.markdown === true) assert.deepEqual(manifest.session_model_histories[keys.indexOf(row.session_id)].models, models, `${name}: models`);
+    if (complete) {
+      const raw = await fs.readFile(path.join(root, row.raw_export_file));
+      assert.ok(raw.equals(sources.get(file + suffix)), `${name}: Raw is byte-identical`);
+    }
+    if (manifest.formats.markdown !== true) continue;
     const markdown = await fs.readFile(path.join(root, row.markdown_file), "utf8");
     assert.ok(markdown.includes(text), `${name}: own text`);
     assert.equal(markdown.match(/MARKER_[A-Z_]+\./g).every((marker) => marker === text || (name === "child" && marker === "MARKER_PARENT.")), true, `${name}: no other session's text`);
     for (const hash of [RED, GRAY].map((image) => sha256(Buffer.from(image, "base64")))) assert.equal(markdown.includes(hash), hashes.includes(hash), `${name}: attachment links`);
     assert.equal(/^- Recorded session ID: /m.test(markdown), source !== undefined, name);
     if (source === "") assert.match(markdown, /^- Recorded session ID: not recorded$/m);
-
-    if (complete) {
-      const raw = await fs.readFile(path.join(root, row.raw_export_file));
-      assert.ok(raw.equals(sources.get(file + suffix)), `${name}: Raw is byte-identical`);
-    }
   }
   const child = expected.find(({ name }) => name === "child");
   if (child) {
@@ -272,4 +274,193 @@ test("byte-identical copies without an ID stay one session in a project export, 
       }
     }
   } finally { await Promise.all([copies, conflict, lateConflict].map((home) => home.cleanup())); }
+});
+
+// Each file has its own text, image and model, so a wrong reference shows up.
+// Source relations are judged by the ID that a complete read finds, not by the
+// first record. `late` puts a session_meta or turn_context without an ID first.
+const START = "2026-08-01T10:00:00.000Z";
+const LATER = "2026-08-01T10:30:00.000Z";
+const turn = (extra = {}, timestamp = START) => ({ type: "turn_context", timestamp, payload: { cwd: PROJECT, ...extra } });
+function relationFile(letter, ids, { first = meta(undefined, START), expected, same = false } = {}) {
+  const name = same ? "same" : letter;
+  const image = letter === "a" || same ? RED : GRAY;
+  const text = `MARKER_${name.toUpperCase()}.`;
+  const rows = [...(first ? [first] : []), ...ids.map((id) => meta(id, START)), turn({ model: `model-${name}` }), message(text, START, [image], "user")];
+  const file = `rollout-${letter}.jsonl`;
+  return { name, file, images: [image], text, cwd: PROJECT, models: [`model-${name}`], rows, ...(expected === null ? { source: "" } : { key: expected }) };
+}
+const RELATIONS = {
+  "equal first session_meta without an ID, then the same ID": [relationFile("a", ["late"]), relationFile("b", ["late"])],
+  "equal first turn_context, then the same ID": [relationFile("a", ["late"], { first: turn() }), relationFile("b", ["late"], { first: turn() })],
+  "different first records, then the same ID": [relationFile("a", ["late"], { first: turn() }), relationFile("b", ["late"], { first: turn({}, LATER) })],
+  "one early and one late ID": [relationFile("a", ["late"], { first: null }), relationFile("b", ["late"])],
+  "the same ID in another case": [relationFile("a", ["late"]), relationFile("b", ["LATE"])],
+};
+const SEPARATE = {
+  "equal first record, then different IDs": [relationFile("a", ["late-a"], { expected: "late-a" }), relationFile("b", ["late-b"], { expected: "late-b" })],
+  "equal first record, one without an ID": [relationFile("a", [], { expected: null }), relationFile("b", ["late-b"], { expected: "late-b" })],
+  "different files without any ID": [relationFile("a", [], { expected: null }), relationFile("b", [], { expected: null })],
+  "one session with the ID in the second session_meta": [relationFile("a", ["late-a"], { expected: "late-a" })],
+  // The exporter lists no models for a fork that it cannot tell from its ancestor.
+  "a fork that repeats the ID of its ancestor has none of its own": [{ ...relationFile("a", ["ancestor"], { first: meta(undefined, START, { forked_from_id: "ancestor" }), expected: null }), models: [] }, relationFile("b", ["ancestor"], { first: null, expected: "ancestor" })],
+  "the first ID that a file names decides": [relationFile("a", ["late-a", "late-b"], { expected: "late-a" })],
+};
+const PROFILES = ["readable", "complete", "source-snapshots"];
+const FORMS = typeof zlib.zstdCompressSync === "function" ? [false, true] : [false];
+
+async function inEverySelection(codexHome, temp, run) {
+  for (const exportProfile of PROFILES) {
+    for (const [scope, selection] of Object.entries(SCOPES)) {
+      const outputDirectory = path.join(temp, `${exportProfile}-${scope}`);
+      await run({ codexHome, outputDirectory, exportProfile, ...selection }, { label: `${exportProfile}, ${scope}`, complete: exportProfile !== "readable" });
+    }
+  }
+}
+
+for (const compressed of FORMS) {
+  const kind = compressed ? "compressed" : "plain";
+  for (const [name, list] of Object.entries(RELATIONS)) {
+    test(`conflict, ${kind}: ${name}`, async () => {
+      const home = await createHome(list, { compressed });
+      try {
+        await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
+          await assert.rejects(exportArchive(options), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" }, label);
+          assert.deepEqual(await fs.readdir(options.outputDirectory), [], `${label}: no archive is written`);
+        });
+      } finally { await home.cleanup(); }
+    });
+  }
+
+  const suffix = compressed ? ".zst" : "";
+  const withKeys = (list) => list.map((session) => session.source === "" ? { ...session, key: keyForFile(session.file + suffix) } : session);
+  for (const [name, list] of Object.entries(SEPARATE)) {
+    test(`separate sessions, ${kind}: ${name}`, async () => {
+      const home = await createHome(list, { compressed });
+      try {
+        await inEverySelection(home.codexHome, home.temp, async (options, { complete }) => {
+          await checkArchive(await exportArchive(options), withKeys(list), { complete, sources: home.sources, suffix });
+        });
+      } finally { await home.cleanup(); }
+    });
+  }
+
+  test(`byte-identical copies, ${kind}: one session, with and without a late ID`, async () => {
+    for (const ids of [[], ["late"]]) {
+      const copies = ["a", "b"].map((letter) => relationFile(letter, ids, { same: true, expected: ids.length ? "late" : null }));
+      const home = await createHome(copies, { compressed });
+      try {
+        await inEverySelection(home.codexHome, home.temp, async (options, { label, complete }) => {
+          const { manifest } = await checkArchive(await exportArchive(options), withKeys(copies.slice(1)), { complete, sources: home.sources, suffix });
+          assert.deepEqual(manifest.coverage.physical_sources.map((source) => source.usages[0].relation_status).sort(), ["CANONICAL_SOURCE", "IDENTICAL_DUPLICATE_SOURCE"], label);
+        });
+      } finally { await home.cleanup(); }
+    }
+  });
+
+  test(`a history chain, ${kind}: still exported next to a late ID`, async () => {
+    const list = [...sessions().filter(({ name }) => ["parent", "child"].includes(name)), relationFile("a", ["late-a"], { expected: "late-a" })];
+    const home = await createHome(list, { compressed });
+    try {
+      await inEverySelection(home.codexHome, home.temp, async (options, { complete }) => {
+        await checkArchive(await exportArchive(options), list, { complete, sources: home.sources, suffix });
+      });
+    } finally { await home.cleanup(); }
+  });
+}
+
+test("a damaged source stops every export, whether or not its ID is known", async () => {
+  for (const damaged of [relationFile("a", ["late"]), relationFile("a", []), relationFile("a", ["early"], { first: null })]) {
+    const home = await createHome([damaged, relationFile("b", ["other"])]);
+    const file = path.join(home.codexHome, "sessions", damaged.file);
+    await fs.appendFile(file, "{\"type\":\"broken\"\n{}\n");
+    try {
+      await inEverySelection(home.codexHome, home.temp, async (options, { label }) => {
+        await assert.rejects(exportArchive(options), (error) => ["SESSION_JSONL_INVALID", "SOURCE_SNAPSHOT_FAILED"].includes(error?.code), label);
+        const left = await fs.readdir(options.outputDirectory);
+        assert.equal(left.includes("manifest.json"), false, label);
+        assert.ok(left.length === 0 || left.includes(INCOMPLETE_MARKER_NAME), `${label}: the rest is marked as incomplete`);
+      });
+    } finally { await home.cleanup(); }
+  }
+});
+
+test("a late ID is not selectable and is compared only for selected sessions", async () => {
+  const late = relationFile("a", ["late"]);
+  const home = await createHome([late]);
+  try {
+    for (const id of ["late", keyForFile(late.file)]) {
+      await assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), scope: "sessions", sessionIds: [id] }), { code: "NO_SESSION_MATCH" });
+    }
+  } finally { await home.cleanup(); }
+});
+
+// Lists which files are streamed, and whether only to hash their bytes. The
+// bounded read of the first record opens the file directly and is not listed.
+async function recordStreams(run) {
+  const streams = [];
+  const original = nodeFs.createReadStream;
+  nodeFs.createReadStream = (file, options) => {
+    const hashing = /\bsha256File\b/.test(new Error().stack);
+    if (/rollout-[^/\\]*$/.test(String(file))) streams.push(`${hashing ? "hash" : "content"} ${path.basename(file)}`);
+    return original(file, options);
+  };
+  try { await run(streams); } finally { nodeFs.createReadStream = original; }
+  return streams;
+}
+
+test("choosing a project reads no session content, and an export reads only the chosen project's", async () => {
+  const foreign = ["c", "d"].map((letter) => ({ ...relationFile(letter, [], { first: meta(undefined, START, { cwd: OTHER }) }), cwd: OTHER }));
+  const own = [relationFile("a", ["late-a"]), relationFile("b", [])];
+  const home = await createHome([...own, ...foreign]);
+  try {
+    const sessionsRoot = path.join(home.codexHome, "sessions");
+    const entries = [];
+    const hashes = [...own, ...foreign].map(({ file }) => `hash ${file}`);
+    const picker = await recordStreams(async () => {
+      for (const { file } of [...own, ...foreign]) entries.push({ ...await readSessionDiscoveryMeta(path.join(sessionsRoot, file)), storage: "active", sourceRootPath: sessionsRoot });
+      await summarizeRecordedSources(entries);
+    });
+    assert.deepEqual(picker.sort(), hashes, "files with equal first records are hashed once, nothing else is read");
+
+    let beforeChoice;
+    const all = await recordStreams(async (streams) => {
+      const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), scope: "recorded-project", onSelectRecordedProject: () => { beforeChoice = [...streams]; return PROJECT; } });
+      assert.equal(result.rows.length, 2);
+    });
+    assert.deepEqual(beforeChoice.sort(), hashes);
+    for (const { file } of foreign) assert.deepEqual(all.filter((entry) => entry.endsWith(file)), [`hash ${file}`], "another project's session is not parsed");
+    for (const { file } of own) assert.ok(all.includes(`content ${file}`));
+  } finally { await home.cleanup(); }
+});
+
+test("version 1 archives from before and after source_session_id are both accepted", async () => {
+  const only = (id) => [{ file: "rollout-only.jsonl", rows: [meta(id, START), message("TEXT.", START)] }];
+  for (const [list, replaceable] of [[sessions().filter(({ name }) => ["regular", "filename-only"].includes(name)), true], [only(" padded "), false], [only(undefined), false]]) {
+    const home = await createHome(list);
+    try {
+      const options = { codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), exportProfile: "complete", scope: "all" };
+      const { manifestPath } = await exportArchive(options);
+      const current = await fs.readFile(manifestPath, "utf8");
+      await exportArchive(options);
+      assert.equal(await fs.readFile(manifestPath, "utf8"), current, "a current archive can be repeated");
+
+      // Earlier exports wrote the recorded ID itself as session_id and had no source_session_id.
+      const manifest = JSON.parse(current);
+      assert.equal(manifest.archive_format_version, 1);
+      for (const row of manifest.sessions) {
+        if (!Object.hasOwn(row, "source_session_id")) continue;
+        const { session_id: key, source_session_id: recorded } = row;
+        delete row.source_session_id;
+        for (const entry of [row, ...manifest.session_model_histories, ...manifest.coverage.logical_threads]) if (entry.session_id === key) entry.session_id = recorded;
+      }
+      const earlier = `${JSON.stringify(manifest, null, 2)}\n`;
+      assert.equal(earlier === current, replaceable, "regular sessions have the same manifest as before");
+      await fs.writeFile(manifestPath, earlier);
+      // The earlier manifest is valid. Other bytes are never overwritten, whatever changed.
+      if (replaceable) await exportArchive(options);
+      else await assert.rejects(exportArchive(options), { code: "EXPORT_DESTINATION_COLLISION" });
+      assert.equal(await fs.readFile(manifestPath, "utf8"), earlier);
+    } finally { await home.cleanup(); }
+  }
 });
