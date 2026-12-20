@@ -168,7 +168,8 @@ The exporter probes exclusive hard-link publication inside the target filesystem
 
 Each session entry records:
 
-- `session_id` and `storage` (`active` or `archived`);
+- `session_id`, the archive key of the session, and `storage` (`active` or `archived`);
+- `source_session_id`, only when the archive key is not the recorded ID: the recorded ID unchanged, or an empty string if none is recorded;
 - `source_root` (`sessions` or `archived_sessions`);
 - a validated forward-slash `source_relative_path` beneath that root;
 - `source_original_filename`;
@@ -229,6 +230,15 @@ Syntactically invalid JSON remains present in the original source, but parsing f
 ## Session identity and deduplication
 
 The exporter uses `session_meta.payload.id` when available and can recover a standard session ID from a `rollout-...-<id>.jsonl` filename when metadata is incomplete.
+
+In a Codex archive, `sessions[].session_id` is the archive key. It is unique in the archive, and every internal reference uses it: asset uses, `session_model_histories`, `history_reference_closure[].session_id`, `coverage.logical_threads[].session_id`, and `logical_thread_id`. A unique recorded ID is its own key if the asset manifest can store it unchanged: text of at most 256 characters without outer spaces, `/`, `\`, `:`, C0 control characters, DEL, or unpaired surrogates. All other sessions get a derived key and the additional field `source_session_id`:
+
+- `id-` plus the first 16 hexadecimal digits of the SHA-256 of the recorded ID as a JSON string, if the ID cannot be stored;
+- `no-id-` plus the same digits for `<source_root>/<source_relative_path>`, if no ID is recorded.
+
+If a recorded ID already equals a derived key, the derived key is hashed again. Repeated keys get a free suffix `~1`, `~2`, and so on. `coverage.physical_sources[].thread_id` and history segments keep the recorded IDs; `thread_id` is empty if none is recorded. Reading views show the recorded ID next to a derived key. A derived key is not a selection ID for `--session`.
+
+Files without any ID are separate sessions. Only byte-identical copies can share one source.
 
 Files with the same stable session ID are not merged or preferred merely because one is active, newer, or similarly named. Byte-identical full files may share one deterministic canonical source after length and SHA-256 proof; the current selection rule then prefers active storage followed by timestamp and path. Nonidentical files require one explicit `history_base` chain with a unique terminal source. Unlinked, forked, conflicting, or cyclic groups fail closed. Different IDs are not merged merely because titles or contents match.
 

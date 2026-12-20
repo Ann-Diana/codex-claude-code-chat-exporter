@@ -24,6 +24,7 @@ import {
   normalizeSessionReference,
   probeHardLinkSupport,
 } from "../lib/asset-store.mjs";
+import { assignCodexArchiveKeys } from "../lib/archive-keys.mjs";
 import { displayField } from "../lib/claude-display.mjs";
 import {
   DOCUMENT_ROLE,
@@ -722,7 +723,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   for (const candidate of selected) {
     const meta = await verifyCompressedSource(candidate, compressedSources, context.abortSignal);
     const historyPlan = await resolveHistoryPlan(meta, historyRegistry, context.abortSignal, compressedSources, authorizePredecessor);
-    planned.push({ ...meta, historyPlan });
+    planned.push({ ...await withRecordedSessionId(meta, context), historyPlan });
   }
   selected = planned;
   profiler?.setCounts({ exportedSessions: selected.length });
@@ -760,6 +761,10 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   try {
   const logicalProjects = logicalProjectGroups(selected);
   const projectDirs = new Map();
+  const sessionKeys = assignCodexArchiveKeys(selected.map((meta) => ({
+    id: meta.id,
+    sourcePath: `${meta.storage === "archived" ? "archived_sessions" : "sessions"}/${validatedSourceRelativePath(meta.file, meta.sourceRootPath)}`,
+  })));
   const tasks = selected.map((meta, selectedIndex) => {
     const projectIdentity = logicalProjectIdentity(meta);
     const logicalProject = logicalProjects.get(projectIdentity);
@@ -770,7 +775,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
     const sourceOriginalFilename = path.basename(meta.file);
     const rawExportName = pathStyle === "readable" ? `${sessionCode}-${sourceOriginalFilename}` : `${sessionCode}${isCompressedRolloutPath(meta.file) ? ".jsonl.zst" : ".jsonl"}`;
     const rawRel = path.join("raw", projectDir, rawExportName);
-    return { meta, projectDir, projectIdentity, projectName: logicalProject.projectName, sessionCode, sourceOriginalFilename, rawExportName, rawRel, snapshot: null, assetSnapshot: null, parsedSnapshotMeta: null, metadataAlreadyParsed: needsCompleteInventory && !meta.historyPlan?.inherited };
+    return { meta, sessionKey: sessionKeys[selectedIndex], projectDir, projectIdentity, projectName: logicalProject.projectName, sessionCode, sourceOriginalFilename, rawExportName, rawRel, snapshot: null, assetSnapshot: null, parsedSnapshotMeta: null, metadataAlreadyParsed: needsCompleteInventory && !meta.historyPlan?.inherited };
   });
   const historyClosure = prepareHistoryClosure(tasks, copyRaw);
   const plannedPaths = ["manifest.json", "README.txt", ASSET_MANIFEST_PATH];
@@ -825,7 +830,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
         ? async (publishedPath) => {
             const parseStart = performance.now();
             const parsedMeta = await readSessionMeta(publishedPath, {
-              fallbackSessionId: meta.idSource === "metadata_fallback" ? "" : meta.id,
+              fallbackSessionId: meta.id,
               fallbackTimestamp: meta.timestamp,
               collectAttachmentMetrics: Boolean(profiler),
               calculateSha256: true,
@@ -870,7 +875,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   for (const task of tasks) {
     throwIfExportAborted(context.abortSignal);
     const parsePath = copyRaw ? path.join(outputDir, task.rawRel) : task.meta.file;
-    task.assetSnapshot = await collectSessionAssets(parsePath, task.parsedSnapshotMeta?.id || task.meta.id || task.meta.session_id, assetStore, context.exportProfile, context.includeTools, context.readerImplementation, context.readerOptions, context.abortSignal, historyPlanForPrimaryFile(task.meta.historyPlan, parsePath), {
+    task.assetSnapshot = await collectSessionAssets(parsePath, task.sessionKey, assetStore, context.exportProfile, context.includeTools, context.readerImplementation, context.readerOptions, context.abortSignal, historyPlanForPrimaryFile(task.meta.historyPlan, parsePath), {
       readingViewEnabled: Boolean(context.exportFormats.markdown || context.exportFormats.docx || context.exportFormats.pdf),
       sourceMeta: { ...task.meta, sourceOriginalFile: task.meta.file },
       onProjectionLifecycle: context.projectionLifecycleObserver,
@@ -1744,7 +1749,7 @@ function prepareHistoryClosure(tasks, copyRaw) {
         snapshot_file: snapshotFile,
       }));
     }
-    task.historyReference = Object.freeze({ session_id: task.meta.id || task.meta.session_id || "", segments: Object.freeze(closureSegments) });
+    task.historyReference = Object.freeze({ session_id: task.sessionKey, segments: Object.freeze(closureSegments) });
   }
   return Object.freeze({ derivedSnapshots: Object.freeze([...derivedByKey.values()]) });
 }
@@ -2394,10 +2399,11 @@ function isConfirmedGuardian(origin, origins, roots) {
   return root !== null && (!secondaryId || secondaryId === sessionId || secondaryId === parentId || secondaryId === root);
 }
 
-async function collectSessionAssets(file, sessionId, assetStore, exportProfile, includeTools, readerImplementation, readerOptions = {}, abortSignal = undefined, historyPlan = null, coverageOptions = {}) {
+async function collectSessionAssets(file, sessionKey, assetStore, exportProfile, includeTools, readerImplementation, readerOptions = {}, abortSignal = undefined, historyPlan = null, coverageOptions = {}) {
   const summary = createSessionReaderSummary();
   const classifier = createSessionEventClassifier();
-  const guardianOrigin = { sessionId, parentId: "", secondaryId: "", inheritedUntil: 0, hasPrimaryId: false, identityConflict: false,
+  // Parent and root references name recorded IDs, not archive keys.
+  const guardianOrigin = { sessionId: coverageOptions.sourceMeta?.id || sessionKey, parentId: "", secondaryId: "", inheritedUntil: 0, hasPrimaryId: false, identityConflict: false,
     confirmed: false, conflicting: false, clientSource: false, guardianSubagent: false };
   const readingSelection = new ReadingAssetSelection({
     includeReplacementHistory: exportProfile !== EXPORT_PROFILE.READABLE,
@@ -2414,7 +2420,7 @@ async function collectSessionAssets(file, sessionId, assetStore, exportProfile, 
   const coverage = new CoverageLedger({ readingViewEnabled: coverageOptions.readingViewEnabled });
   const reportProjectionLifecycle = (phase, details = {}) => {
     try {
-      coverageOptions.onProjectionLifecycle?.(Object.freeze({ phase, sessionId, ...details }));
+      coverageOptions.onProjectionLifecycle?.(Object.freeze({ phase, sessionId: sessionKey, ...details }));
     } catch {}
   };
   reportProjectionLifecycle("created", { readingViewEnabled: Boolean(coverageOptions.readingViewEnabled) });
@@ -2436,7 +2442,7 @@ async function collectSessionAssets(file, sessionId, assetStore, exportProfile, 
       classifier.observe(record.item, recordNumber, record.sourceSessionKind);
       const selection = readingSelection.observe(record.item, recordNumber, readingProjection.record(recordNumber));
       readingProjection.compactStableRecord(recordNumber);
-      return assetStore.commitRecord(sessionId, recordNumber, record.attachments, selection);
+      return assetStore.commitRecord(sessionKey, recordNumber, record.attachments, selection);
     },
   })) {}
   if (!summary.stable) throw new ExportError("SOURCE_CHANGED_DURING_EXPORT", "A session source changed while its assets were collected");
@@ -2444,7 +2450,7 @@ async function collectSessionAssets(file, sessionId, assetStore, exportProfile, 
   readingSelection.finish(eventAnalysis);
   readingProjection.finalize({ eventAnalysis, readingSelection });
   const coverageSnapshot = coverage.finish();
-  assetStore.applyReadingAnnotations(sessionId, readingSelection.manifestAnnotations());
+  assetStore.applyReadingAnnotations(sessionKey, readingSelection.manifestAnnotations());
   if (!coverageOptions.readingViewEnabled) {
     const before = Object.freeze({
       projection: readingProjection.retainedCounts(),
@@ -2470,7 +2476,9 @@ async function collectSessionAssets(file, sessionId, assetStore, exportProfile, 
 
 async function processExportTask(task, titleIndex, profiler, context, sourceProtection, generation, assetStore) {
   const { exportFormats, copyRaw, outputDir, redactMarkdown, pathStyle, markdownDirName } = context;
-  const { meta, projectDir, projectName, sessionCode, sourceOriginalFilename, rawExportName, rawRel, snapshot, assetSnapshot, parsedSnapshotMeta, metadataAlreadyParsed, historyReference } = task;
+  const { meta, sessionKey, projectDir, projectName, sessionCode, sourceOriginalFilename, rawExportName, rawRel, snapshot, assetSnapshot, parsedSnapshotMeta, metadataAlreadyParsed, historyReference } = task;
+  // Shown next to the archive key when the key is not the recorded ID.
+  const recordedSessionId = meta.id === sessionKey ? "" : meta.id ? displayField(typeof meta.id === "string" ? meta.id : JSON.stringify(meta.id)) : "not recorded";
   let renderMeta = meta;
   let stats = {
     readingView: null,
@@ -2496,7 +2504,7 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
     if (meta.historyPlan?.inherited || (!metadataAlreadyParsed && !parsedSnapshotMeta)) {
       const parseStart = performance.now();
       parsedMeta = await readSessionMeta(parsePath, {
-        fallbackSessionId: meta.idSource === "metadata_fallback" ? "" : meta.id,
+        fallbackSessionId: meta.id,
         fallbackTimestamp: meta.timestamp,
         collectAttachmentMetrics: Boolean(profiler),
         calculateSha256: true,
@@ -2510,15 +2518,17 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
       profiler?.addPhase("parse_and_classify", parseMs, parsedMeta.fileSize, 0);
       profiler?.recordSession(meta, copyRaw ? "snapshot_parse_ms" : "selected_parse_ms", parseMs, parsedMeta.fileSize, 0);
     }
-    if (meta.idSource !== "metadata_fallback" && meta.id && parsedMeta.id && meta.id !== parsedMeta.id) throw new ExportError("SOURCE_SNAPSHOT_MISMATCH", `Parsed session ID differs from scanned source: ${sourceOriginalFilename}`);
+    if (meta.id !== (parsedMeta.id || "")) throw new ExportError("SOURCE_SNAPSHOT_MISMATCH", `Parsed session ID differs from scanned source: ${sourceOriginalFilename}`);
     const indexed = parsedMeta.id ? (titleIndex.get(parsedMeta.id) || {}) : {};
-    const titleResolution = resolveDisplayTitle(parsedMeta, indexed.threadName);
+    const titleResolution = resolveDisplayTitle({ ...parsedMeta, id: meta.id && sessionKey }, indexed.threadName);
     const readableTitle = context.exportProfile === EXPORT_PROFILE.READABLE
       ? normalizeReadableMessageText(titleResolution.displayTitle, { role: "USER" })
       : titleResolution.displayTitle;
     const displayTitle = redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
     renderMeta = {
       ...parsedMeta,
+      sessionKey,
+      recordedSessionId,
       displayTitle,
       file: parsePath,
       indexedTitleStatus: titleResolution.indexedTitleStatus,
@@ -2554,7 +2564,7 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
       rawRel: copyRaw ? rawRel : "",
     }, profiler, meta, context, sourceProtection, generation, assetStore, assetSnapshot);
   } else {
-    const title = neutralSessionTitle(meta);
+    const title = neutralSessionTitle({ ...meta, id: meta.id && sessionKey });
     renderMeta = { ...meta, title, displayTitle: title, titleSource: "neutral_unclassified_snapshot", indexedTitleStatus: "NOT_EVALUATED", sessionKind: SESSION_KIND.UNKNOWN };
     stats.coverage = assetSnapshot?.coverage || null;
   }
@@ -2570,7 +2580,8 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
     title_source: renderMeta.titleSource || "",
     indexed_title_status: renderMeta.indexedTitleStatus || "NOT_PRESENT",
     storage: meta.storage || "active",
-    session_id: renderMeta.id || "",
+    session_id: sessionKey,
+    ...(meta.id === sessionKey ? {} : { source_session_id: meta.id }),
     session_kind: renderMeta.sessionKind || SESSION_KIND.UNKNOWN,
     started_at: renderMeta.timestamp || "",
     updated_at: stats.updatedAt || renderMeta.updatedAt || "",
@@ -2819,7 +2830,7 @@ function createSessionCoverage(task, snapshot, context) {
       proves: reconstructionStatus === "CHAIN_VALID" ? "All used history_base references resolved to validated byte prefixes in one acyclic chain." : "The logical view uses one inventoried physical source and no history_base chain was claimed.",
       does_not_prove: "A physically absent file that no present source references can be detected from the local inventory.",
     },
-    session_id: task.meta.id || task.meta.session_id || "",
+    session_id: task.sessionKey,
     tool_output_linkage: snapshot.tool_output_linkage,
   };
 }
@@ -3031,6 +3042,20 @@ async function readSessionRoutingMeta(file, {
   return meta;
 }
 
+// Discovery reads only the first record and invents an ID when that record has
+// none. The archive must keep the ID a later record names, or say there is none.
+// A damaged source is left to the export steps, which report it and stop.
+async function withRecordedSessionId(meta, context) {
+  const { id } = meta.idSource === "metadata_fallback"
+    ? await readSessionRoutingMeta(meta.file, { implementation: context.readerImplementation, readerOptions: context.readerOptions, abortSignal: context.abortSignal }).catch((error) => {
+        if (error?.code !== "SESSION_JSONL_INVALID") throw error;
+        return { id: "" };
+      })
+    : meta;
+  const recorded = typeof id === "number" ? String(id) : id || "";
+  return { ...meta, id: recorded, session_id: recorded, ...(meta.idSource === "metadata_fallback" ? { idSource: recorded ? "session_meta" : "" } : {}) };
+}
+
 function readTopLevelJsonEventType(line) {
   const text = String(line || "");
   let index = skipJsonWhitespace(text, 0);
@@ -3227,6 +3252,18 @@ function internalSourceGraph(members) {
   return { status: "CHAIN_VALID", terminal: terminals[0] };
 }
 
+// Equal first records give equal invented IDs. Files that name an ID later, or
+// cannot be read to the end, stay in the strict check for conflicting sources.
+async function haveNoRecordedId(metas, abortSignal) {
+  if (metas.some((meta) => meta.idSource !== "metadata_fallback")) return false;
+  for (const { file } of metas) {
+    const recorded = await readSessionRoutingMeta(file, { abortSignal }).catch(() => null);
+    throwIfExportAborted(abortSignal);
+    if (!recorded || recorded.id) return false;
+  }
+  return true;
+}
+
 async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntries = []) {
   const shadowedByPlain = new Map();
   for (const entry of shadowedEntries) {
@@ -3243,6 +3280,17 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
     proof: member.proof,
     shadowedSources: Object.freeze(shadowedByPlain.get(normalizePathForCompare(member.meta.file)) || []),
   });
+  const attachIdenticalSources = (key, members) => {
+    const canonical = preferredPhysicalSource(members.map((member) => member.meta));
+    const group = Object.freeze({
+      key,
+      ...(members.length === 1 ? { status: "SINGLE_SOURCE" } : { status: "IDENTICAL_DUPLICATE_SOURCE", selectionRule: "ACTIVE_THEN_TIMESTAMP_THEN_PATH_AFTER_FULL_BYTE_IDENTITY" }),
+      canonicalPath: canonical.file,
+      members: Object.freeze(members.map(memberDescription)),
+    });
+    const all = members.map(({ meta }) => ({ ...meta, physicalSourceGroup: group }));
+    return { all, canonical: all.find((meta) => normalizePathForCompare(meta.file) === normalizePathForCompare(canonical.file)) };
+  };
   const grouped = new Map();
   for (const meta of entries) {
     const key = meta.id ? `thread:${String(meta.id).toLowerCase()}` : `path:${normalizePathForCompare(meta.file)}`;
@@ -3270,19 +3318,19 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
       equivalent.push(member);
       bySignature.set(signature, equivalent);
     }
+    // Without any recorded ID there is no shared ID: only byte-identical files belong together.
+    if (bySignature.size > 1 && await haveNoRecordedId(values, abortSignal)) {
+      for (const [signature, equivalent] of bySignature) {
+        const attached = attachIdenticalSources(`${key}:${signature}`, equivalent);
+        metas.push(attached.canonical);
+        registryEntries.push(...attached.all);
+      }
+      continue;
+    }
     if (bySignature.size === 1) {
-      const canonical = preferredPhysicalSource(values);
-      const group = Object.freeze({
-        key,
-        status: "IDENTICAL_DUPLICATE_SOURCE",
-        canonicalPath: canonical.file,
-        selectionRule: "ACTIVE_THEN_TIMESTAMP_THEN_PATH_AFTER_FULL_BYTE_IDENTITY",
-        members: Object.freeze(members.map(memberDescription)),
-      });
-      const attachedMembers = values.map((meta) => ({ ...meta, physicalSourceGroup: group }));
-      const attached = attachedMembers.find((meta) => normalizePathForCompare(meta.file) === normalizePathForCompare(canonical.file));
-      metas.push(attached);
-      registryEntries.push(...attachedMembers);
+      const attached = attachIdenticalSources(key, members);
+      metas.push(attached.canonical);
+      registryEntries.push(...attached.all);
       continue;
     }
     const equivalenceClasses = [...bySignature.values()].map((equivalent) => Object.freeze({
@@ -3793,7 +3841,7 @@ async function writeSessionDocuments(meta, paths, profiler = null, profileSessio
     await new Promise((resolve) => setImmediate(resolve));
     throwIfExportAborted(context.abortSignal);
     documentMessages.push(createDocumentMessage({
-      sessionId: meta.id,
+      sessionId: meta.sessionKey,
       recordOrdinal: recordNumber,
       role,
       label,
@@ -3811,7 +3859,8 @@ async function writeSessionDocuments(meta, paths, profiler = null, profileSessio
       writeLine(out, "");
       writeLine(out, `- Project: ${markdownMetadata(meta.cwd || "")}`);
       writeLine(out, `- Storage: ${markdownMetadata(meta.storage || "active")}`);
-      writeLine(out, `- Session ID: ${markdownMetadata(meta.id || "")}`);
+      writeLine(out, `- Session ID: ${markdownMetadata(meta.sessionKey)}`);
+      if (meta.recordedSessionId) writeLine(out, `- Recorded session ID: ${markdownMetadata(meta.recordedSessionId)}`);
       writeLine(out, `- Started: ${formatDerivedTimestamp(meta.timestamp)}`);
       writeLine(out, `- Updated: ${formatDerivedTimestamp(stats.updatedAt)}`);
       if (modelSummary.value) writeLine(out, `- ${modelSummary.label}: ${markdownMetadata(modelSummary.value)}`);
@@ -3985,6 +4034,7 @@ async function writeSessionDocuments(meta, paths, profiler = null, profileSessio
     const docxStart = performance.now();
     const header = createSessionDocumentHeader({
       ...meta,
+      id: meta.sessionKey,
       latestTimestamp: stats.updatedAt,
       models: stats.models,
       readingNotice: stats.readingView.notice,
@@ -4006,6 +4056,7 @@ async function writeSessionDocuments(meta, paths, profiler = null, profileSessio
     const pdfStart = performance.now();
     const header = createSessionDocumentHeader({
       ...meta,
+      id: meta.sessionKey,
       latestTimestamp: stats.updatedAt,
       models: stats.models,
       readingNotice: stats.readingView.notice,

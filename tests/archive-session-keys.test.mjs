@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import zlib from "node:zlib";
+
+import JSZip from "jszip";
+
+import { INCOMPLETE_MARKER_NAME, exportArchive } from "../bin/export-codex-project-chats.mjs";
+import { assignCodexArchiveKeys } from "../lib/archive-keys.mjs";
+import { normalizeSessionReference } from "../lib/asset-store.mjs";
+
+const PROJECT = process.platform === "win32" ? "C:\\Synthetic\\Keys" : "/synthetic/Keys";
+const OTHER = process.platform === "win32" ? "C:\\Synthetic\\Other" : "/synthetic/Other";
+const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const GRAY = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const uuid = (digit) => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`;
+const uuidFile = (digit) => `rollout-2026-08-01T10-00-00-${uuid(digit)}.jsonl`;
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const derived = (prefix, text) => `${prefix}-${sha256(text).slice(0, 16)}`;
+const keyForId = (id) => derived("id", JSON.stringify(id));
+const keyForFile = (file) => derived("no-id", `sessions/${file}`);
+const jsonl = (rows) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+
+function meta(id, timestamp, { cwd = PROJECT, ...extra } = {}) {
+  return { type: "session_meta", timestamp, payload: { ...(id === undefined ? {} : { id }), cwd, timestamp, source: "vscode", thread_source: "user", ...extra } };
+}
+
+function message(text, timestamp, images = [], role = "assistant") {
+  const content = [{ type: role === "user" ? "input_text" : "output_text", text }, ...images.map((image) => ({ type: "input_image", image_url: `data:image/png;base64,${image}` }))];
+  return { type: "response_item", timestamp, payload: { type: "message", role, content } };
+}
+
+// Every session has its own text marker. `key` is the expected archive key,
+// `source` the recorded ID; without `source` the key is the recorded ID.
+function sessions() {
+  const list = [];
+  const at = () => new Date(Date.UTC(2026, 7, 1, 10, list.length)).toISOString();
+  const add = (name, id, expected, { images = [], file = `rollout-${name}.jsonl`, rows, cwd } = {}) => {
+    const timestamp = at();
+    const text = `MARKER_${name.replaceAll("-", "_").toUpperCase()}.`;
+    list.push({ name, file, images, text, cwd: cwd || PROJECT, ...expected, rows: rows ? rows(timestamp, text) : [meta(id, timestamp, { cwd }), message(text, timestamp, images, images.length ? "user" : "assistant")] });
+  };
+  const own = (key) => ({ key });
+  const unsuitable = (source, key = keyForId(source)) => ({ key, source });
+  const missing = (file, key = keyForFile(file)) => ({ key, source: "" });
+
+  add("regular", uuid(1), own(uuid(1)), { file: uuidFile(1), images: [RED] });
+  add("filename-only", undefined, own(uuid(2)), { file: uuidFile(2) });
+  add("filename-wins", "bad/in:metadata", own(uuid(3)), { file: uuidFile(3), images: [RED, GRAY] });
+  add("metadata-only", "metadata-only-1", own("metadata-only-1"), { images: [GRAY] });
+  add("long-valid", "v".repeat(256), own("v".repeat(256)));
+  add("number", 4711, own("4711"));
+  add("late", undefined, own("late-valid"), { images: [RED], rows: (timestamp, text) => [{ type: "turn_context", timestamp, payload: { cwd: PROJECT } }, meta("late-valid", timestamp), message(text, timestamp, [RED], "user")] });
+
+  add("slash", "part/one", unsuitable("part/one"), { images: [RED] });
+  add("backslash", "part\\one", unsuitable("part\\one"), { images: [GRAY, RED] });
+  add("colon", "part:one", unsuitable("part:one"));
+  add("control", "line\nbreak", unsuitable("line\nbreak"), { images: [RED] });
+  add("spaces", " padded ", unsuitable(" padded "), { images: [RED] });
+  add("too-long", "x".repeat(257), unsuitable("x".repeat(257)));
+  add("over-discovery-limit", "y".repeat(5000), unsuitable("y".repeat(5000)));
+  add("surrogate", "half\ud800", unsuitable("half\ud800"), { images: [GRAY] });
+  add("late-unsuitable", undefined, unsuitable("late:bad"), { rows: (timestamp, text) => [{ type: "turn_context", timestamp, payload: { cwd: PROJECT } }, meta("late:bad", timestamp), message(text, timestamp)] });
+
+  add("missing-a", undefined, missing("rollout-missing-a.jsonl"), { images: [RED] });
+  add("missing-b", undefined, missing("rollout-missing-b.jsonl"));
+  add("missing-empty", "", missing("rollout-missing-empty.jsonl"), { images: [GRAY] });
+  // Two different sessions without an ID whose first records are equal.
+  const sameStart = meta(undefined, "2026-08-01T09:00:00.000Z");
+  for (const name of ["twin-a", "twin-b"]) add(name, undefined, missing(`rollout-${name}.jsonl`), { images: name === "twin-a" ? [RED] : [], rows: (timestamp, text) => [sameStart, message(text, timestamp, name === "twin-a" ? [RED] : [], "user")] });
+
+  // Recorded IDs that look like derived keys keep their key; the derived key moves.
+  const taken = "taken/one";
+  add("taken", taken, unsuitable(taken, derived("id", keyForId(taken))), { images: [RED] });
+  add("owner-of-derived", keyForId(taken), own(keyForId(taken)), { images: [GRAY] });
+  add("owner-of-suffix", `${keyForId(taken)}~1`, own(`${keyForId(taken)}~1`));
+  add("missing-taken", undefined, missing("rollout-missing-taken.jsonl", derived("no-id", keyForFile("rollout-missing-taken.jsonl"))));
+  add("owner-of-missing", keyForFile("rollout-missing-taken.jsonl"), own(keyForFile("rollout-missing-taken.jsonl")));
+
+  // A paginated history chain next to them keeps its references.
+  const parentRows = [{ ordinal: 0, ...meta(uuid(8), "2026-08-01T11:00:00.000Z", { history_mode: "paginated" }) }, { ordinal: 1, ...message("MARKER_PARENT.", "2026-08-01T11:00:00.000Z") }];
+  add("parent", uuid(8), own(uuid(8)), { file: uuidFile(8), rows: () => parentRows });
+  add("child", uuid(9), own(uuid(9)), { file: uuidFile(9), rows: (timestamp, text) => [
+    { ordinal: 2, ...meta(uuid(9), timestamp, { history_mode: "paginated", forked_from_id: uuid(8), history_base: { thread_id: uuid(8), end_ordinal_exclusive: 2, end_byte_offset: Buffer.byteLength(jsonl(parentRows)) } }) },
+    { ordinal: 3, ...message(text, timestamp) },
+  ] });
+  add("other-project", "other/project", unsuitable("other/project"), { cwd: OTHER, images: [RED] });
+  return list;
+}
+
+async function createHome(list, { compressed = false } = {}) {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "codex-archive-keys-")));
+  const codexHome = path.join(temp, "home");
+  await fs.mkdir(path.join(codexHome, "sessions"), { recursive: true });
+  const sources = new Map();
+  for (const { file, rows } of list) {
+    const bytes = compressed ? zlib.zstdCompressSync(Buffer.from(jsonl(rows))) : Buffer.from(jsonl(rows));
+    const name = compressed ? `${file}.zst` : file;
+    sources.set(name, bytes);
+    await fs.writeFile(path.join(codexHome, "sessions", name), bytes);
+  }
+  return { temp, codexHome, sources, cleanup: () => fs.rm(temp, { recursive: true, force: true }) };
+}
+
+const SCOPES = {
+  project: { workspacePath: PROJECT },
+  "recorded-project": { scope: "recorded-project", recordedProjectPath: PROJECT },
+  all: { scope: "all" },
+};
+
+// Proves that the archive is complete and that every reference names the right session.
+async function checkArchive(result, expected, { complete, sources, suffix = "" }) {
+  const root = result.outputDirectory;
+  const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
+  const assets = JSON.parse(await fs.readFile(result.assetManifestPath, "utf8"));
+  await assert.rejects(fs.stat(path.join(root, INCOMPLETE_MARKER_NAME)), { code: "ENOENT" });
+  const rows = new Map(manifest.sessions.map((row) => [row.source_original_filename, row]));
+  assert.equal(manifest.sessions.length, expected.length, "no session is dropped or merged");
+  assert.deepEqual([...rows.keys()].sort(), expected.map(({ file }) => file + suffix).sort());
+
+  const keys = manifest.sessions.map((row) => row.session_id);
+  assert.equal(new Set(keys).size, keys.length, "archive keys are unique");
+  assert.deepEqual(manifest.session_model_histories.map((entry) => entry.session_id), keys);
+  assert.deepEqual(manifest.coverage.logical_threads.map((thread) => thread.session_id), keys);
+  const physical = new Map(manifest.coverage.physical_sources.map((source) => [source.source_relative_path, source]));
+  const usesBySession = new Map(keys.map((key) => [key, []]));
+  for (const asset of assets.assets) for (const use of asset.uses) usesBySession.get(use.session_id).push(asset.sha256);
+
+  for (const session of expected) {
+    const { file, key, source, name, images, text } = session;
+    const row = rows.get(file + suffix);
+    if (key) assert.equal(row.session_id, key, name);
+    assert.equal(normalizeSessionReference(row.session_id), row.session_id, `${name}: valid archive key`);
+    if (source === undefined) assert.equal(Object.hasOwn(row, "source_session_id"), false, `${name}: the key is the recorded ID`);
+    else assert.equal(row.source_session_id, source, `${name}: the recorded ID is kept`);
+    const recordedId = source === undefined ? row.session_id : source;
+    assert.equal(physical.get(file + suffix).thread_id, recordedId, `${name}: source identity`);
+    assert.ok(physical.get(file + suffix).usages.some((usage) => usage.logical_thread_id === row.session_id), `${name}: source usage`);
+
+    const hashes = images.map((image) => sha256(Buffer.from(image, "base64"))).sort();
+    assert.deepEqual(usesBySession.get(row.session_id).sort(), hashes, `${name}: attachments`);
+    const markdown = await fs.readFile(path.join(root, row.markdown_file), "utf8");
+    assert.ok(markdown.includes(text), `${name}: own text`);
+    assert.equal(markdown.match(/MARKER_[A-Z_]+\./g).every((marker) => marker === text || (name === "child" && marker === "MARKER_PARENT.")), true, `${name}: no other session's text`);
+    for (const hash of [RED, GRAY].map((image) => sha256(Buffer.from(image, "base64")))) assert.equal(markdown.includes(hash), hashes.includes(hash), `${name}: attachment links`);
+    assert.equal(/^- Recorded session ID: /m.test(markdown), source !== undefined, name);
+    if (source === "") assert.match(markdown, /^- Recorded session ID: not recorded$/m);
+
+    if (complete) {
+      const raw = await fs.readFile(path.join(root, row.raw_export_file));
+      assert.ok(raw.equals(sources.get(file + suffix)), `${name}: Raw is byte-identical`);
+    }
+  }
+  const child = expected.find(({ name }) => name === "child");
+  if (child) {
+    assert.deepEqual(manifest.history_reference_closure.map((closure) => [closure.session_id, closure.segments.map((segment) => [segment.rollout_id, segment.thread_id])]), [[uuid(9), [[uuid(8), uuid(8)]]]]);
+  }
+  return { manifest, rows };
+}
+
+test("derived archive keys are valid, unique and never take a recorded ID", () => {
+  const assign = (ids) => assignCodexArchiveKeys(ids.map((id, index) => ({ id, sourcePath: `sessions/${index}.jsonl` })));
+  const bad = keyForId("a/b");
+  assert.deepEqual(assign(["a", "a/b", "b"]), ["a", bad, "b"]);
+  assert.deepEqual(assign(["a/b", bad]), [derived("id", bad), bad], "the recorded ID keeps its key");
+  assert.deepEqual(assign(["a/b", "a/b", `${bad}~1`]), [`${bad}~2`, `${bad}~3`, `${bad}~1`], "a recorded suffix is skipped");
+  assert.deepEqual(assign(["", ""]), [derived("no-id", "sessions/0.jsonl"), derived("no-id", "sessions/1.jsonl")]);
+  assert.deepEqual(assign(["same", "same"]), ["same~1", "same~2"]);
+  const long = "x".repeat(256);
+  assert.deepEqual(assign([long]), [long], "a unique valid ID stays, whatever its length");
+  const repeatedLong = assign([long, long]);
+  assert.equal(new Set(repeatedLong).size, 2);
+  assert.ok(repeatedLong.every((key) => normalizeSessionReference(key) === key), "no suffix exceeds the limit");
+  assert.equal(new Set(assign([["a"], { a: 1 }, true])).size, 3, "an ID that is no text has its own key");
+});
+
+for (const exportProfile of ["readable", "complete"]) {
+  test(`${exportProfile}: sessions without a usable ID are exported completely in every scope`, async () => {
+    const list = sessions();
+    const home = await createHome(list);
+    try {
+      const keysByScope = {};
+      for (const [scope, selection] of Object.entries(SCOPES)) {
+        const options = { codexHome: home.codexHome, outputDirectory: path.join(home.temp, scope), exportProfile, ...selection };
+        const expected = list.filter(({ cwd }) => scope === "all" || cwd === PROJECT);
+        const { manifest, rows } = await checkArchive(await exportArchive(options), expected, { complete: exportProfile === "complete", sources: home.sources });
+        for (const { session_id: key } of manifest.sessions) assert.equal(/Synthetic|synthetic|codex-archive-keys/.test(key), false, "no local path in a key");
+        keysByScope[scope] = Object.fromEntries([...rows].map(([file, row]) => [file, row.session_id]));
+      }
+      for (const scope of ["project", "recorded-project"]) {
+        for (const [file, key] of Object.entries(keysByScope[scope])) assert.equal(key, keysByScope.all[file], `${file}: same key in every scope`);
+      }
+      // A second run validates and replaces the first generation.
+      const again = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "all"), exportProfile, scope: "all" });
+      assert.deepEqual(Object.fromEntries(again.rows.map((row) => [row.source_original_filename, row.session_id])), keysByScope.all, "keys are deterministic");
+      for (const [file, bytes] of home.sources) assert.ok((await fs.readFile(path.join(home.codexHome, "sessions", file))).equals(bytes), "sources are unchanged");
+    } finally { await home.cleanup(); }
+  });
+
+  test(`${exportProfile}: DOCX and PDF name the archive key and the recorded ID`, async () => {
+    const names = ["regular", "slash", "control", "surrogate", "missing-a"];
+    const list = sessions().filter(({ name }) => names.includes(name));
+    const home = await createHome(list);
+    try {
+      const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), exportProfile, scope: "all", documentFormats: ["docx", "pdf"] });
+      const { rows } = await checkArchive(result, list, { complete: exportProfile === "complete", sources: home.sources });
+      const shown = { regular: null, slash: "part/one", control: "line\\u000Abreak", surrogate: "half\\uD800", "missing-a": "not recorded" };
+      for (const { name, file, key, text } of list) {
+        const row = rows.get(file);
+        assert.ok((await fs.stat(path.join(result.outputDirectory, row.pdf_file))).size > 0);
+        const zip = await JSZip.loadAsync(await fs.readFile(path.join(result.outputDirectory, row.docx_file)));
+        const document = (await zip.file("word/document.xml").async("string")).replace(/<[^>]+>/g, "");
+        assert.ok(document.includes(`Session ID: ${key}`) && document.includes(text), name);
+        assert.equal(document.includes("Recorded session ID: "), shown[name] !== null, name);
+        if (shown[name]) assert.ok(document.includes(`Recorded session ID: ${shown[name]}`), name);
+      }
+    } finally { await home.cleanup(); }
+  });
+
+  test(`${exportProfile}: compressed sources get the same treatment`, { skip: typeof zlib.zstdCompressSync !== "function" }, async () => {
+    const names = ["regular", "metadata-only", "late", "slash", "late-unsuitable", "missing-a", "twin-a", "twin-b"];
+    const list = sessions().filter(({ name }) => names.includes(name)).map((session) => session.source === "" ? { ...session, key: keyForFile(`${session.file}.zst`) } : session);
+    const home = await createHome(list, { compressed: true });
+    try {
+      for (const [scope, selection] of Object.entries(SCOPES)) {
+        const result = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, scope), exportProfile, ...selection });
+        await checkArchive(result, list, { complete: exportProfile === "complete", sources: home.sources, suffix: ".zst" });
+      }
+    } finally { await home.cleanup(); }
+  });
+}
+
+test("archive keys do not become selection IDs", async () => {
+  const list = sessions().filter(({ name }) => ["regular", "slash", "missing-a", "twin-a", "twin-b"].includes(name));
+  const home = await createHome(list);
+  try {
+    const outputDirectory = path.join(home.temp, "out");
+    let offered;
+    await assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory, scope: "sessions", onSelectSessions: ({ sessions: entries }) => { offered = entries; return null; } }), { code: "EXPORT_CANCELLED" });
+    assert.deepEqual(offered.filter((entry) => entry.selectable).map((entry) => entry.selectionKey), [uuid(1)]);
+    for (const { key, source } of list.filter((session) => session.source !== undefined)) {
+      await assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory, scope: "sessions", sessionIds: [key] }), { code: "NO_SESSION_MATCH" });
+      await assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory, scope: "sessions", sessionIds: [source] }), { code: "INVALID_SESSION_SELECTION" });
+    }
+    await assert.rejects(fs.stat(outputDirectory), { code: "ENOENT" });
+  } finally { await home.cleanup(); }
+});
+
+test("byte-identical copies without an ID stay one session in a project export, others with one ID stay refused", async () => {
+  const at = "2026-08-01T10:00:00.000Z";
+  const copy = (file, id, text) => ({ file, rows: [meta(id, at), message(text, at)] });
+  const copies = await createHome([copy("rollout-a.jsonl", undefined, "SAME."), copy("rollout-b.jsonl", undefined, "SAME."), copy("rollout-c.jsonl", undefined, "DIFFERENT.")]);
+  const conflict = await createHome([copy("rollout-a.jsonl", "shared", "ONE."), copy("rollout-b.jsonl", "shared", "TWO.")]);
+  const late = (file, text) => ({ file, rows: [{ type: "turn_context", timestamp: at, payload: { cwd: PROJECT } }, meta("shared-late", at), message(text, at)] });
+  const lateConflict = await createHome([late("rollout-a.jsonl", "ONE."), late("rollout-b.jsonl", "TWO.")]);
+  try {
+    const result = await exportArchive({ codexHome: copies.codexHome, outputDirectory: path.join(copies.temp, "out"), workspacePath: PROJECT });
+    const { coverage } = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
+    assert.equal(result.rows.length, 2);
+    assert.deepEqual(coverage.physical_sources.map((source) => source.usages[0].relation_status).sort(), ["CANONICAL_SOURCE", "CANONICAL_SOURCE", "IDENTICAL_DUPLICATE_SOURCE"]);
+    for (const home of [conflict, lateConflict]) {
+      for (const exportProfile of ["readable", "complete"]) {
+        for (const selection of Object.values(SCOPES)) {
+          const outputDirectory = path.join(home.temp, "out");
+          await assert.rejects(exportArchive({ codexHome: home.codexHome, outputDirectory, exportProfile, ...selection }), { code: "PHYSICAL_SOURCE_RELATION_UNRESOLVED" });
+          assert.deepEqual(await fs.readdir(outputDirectory), [], "no archive is written");
+        }
+      }
+    }
+  } finally { await Promise.all([copies, conflict, lateConflict].map((home) => home.cleanup())); }
+});

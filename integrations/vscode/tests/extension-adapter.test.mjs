@@ -3014,8 +3014,8 @@ for (const allow of [false, true]) {
   const conflictItem = bySession(picked.shown.items, "conflict-id");
   assert.ok(conflictItem.description.endsWith(" · conflict · conflicting source files"), "known source conflicts are marked before the choice");
   for (const [pick, advice] of [
-    [items => [items.find(item => !item.session.selectionKey)], "Try exporting its project instead."],
-    ...unsuitableIds.map(id => [items => [bySession(items, id)], "That stops as well if the archive cannot store its ID."]),
+    [items => [items.find(item => !item.session.selectionKey)], "Export its project instead."],
+    ...unsuitableIds.map(id => [items => [bySession(items, id)], "Export its project instead."]),
     [items => [bySession(items, "single-a"), bySession(items, unsuitableIds[0])], "One selected session cannot be exported on its own"],
     [items => [bySession(items, "shared-id"), bySession(items, "single-a")], "cannot be joined"],
     [items => [bySession(items, "conflict-id")], "cannot be joined"],
