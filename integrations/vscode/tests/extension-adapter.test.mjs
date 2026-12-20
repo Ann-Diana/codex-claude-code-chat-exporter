@@ -2948,6 +2948,8 @@ for (const allow of [false, true]) {
   await writeCodexSession(home, "rollout-shared-2.jsonl", "shared-id", otherWorkspace, "2026-08-05T09:30:00.000Z");
   await writeCodexSession(home, "rollout-conflict-1.jsonl", "conflict-id", "", "2026-08-04T09:30:00.000Z");
   await writeCodexSession(home, "rollout-conflict-2.jsonl", "conflict-id", "", "2026-08-04T09:31:00.000Z");
+  const unsuitableIds = ["bad/id", "bad\\id", "bad:id"];
+  for (const [index, id] of unsuitableIds.entries()) await writeCodexSession(home, `rollout-unsuitable-${index}.jsonl`, id, oneWorkspace, "2026-08-03T09:30:00.000Z");
   await fsp.writeFile(path.join(home, "session_index.jsonl"), [
     { id: "single-a", thread_name: "First\nchat " + "x".repeat(200), updated_at: "" },
     { id: "single-b", thread_name: "Hidden \u202e turn \u061c\u200e\u200f or \\u200e", updated_at: "" },
@@ -3006,10 +3008,15 @@ for (const allow of [false, true]) {
   const twin = await runCodex(items => [bySession(items, twinB)]);
   assert.deepEqual(twin.results[0].rows.map(row => row.session_id), [twinB], "the choice binds to the original entry");
 
+  for (const id of unsuitableIds) {
+    assert.ok(bySession(picked.shown.items, id).description.endsWith(" · no usable ID"), `${id}: marked before the choice`);
+  }
   const conflictItem = bySession(picked.shown.items, "conflict-id");
   assert.ok(conflictItem.description.endsWith(" · conflict · conflicting source files"), "known source conflicts are marked before the choice");
   for (const [pick, advice] of [
-    [items => [items.find(item => !item.session.selectionKey)], "Export its project instead."],
+    [items => [items.find(item => !item.session.selectionKey)], "Try exporting its project instead."],
+    ...unsuitableIds.map(id => [items => [bySession(items, id)], "That stops as well if the archive cannot store its ID."]),
+    [items => [bySession(items, "single-a"), bySession(items, unsuitableIds[0])], "One selected session cannot be exported on its own"],
     [items => [bySession(items, "shared-id"), bySession(items, "single-a")], "cannot be joined"],
     [items => [bySession(items, "conflict-id")], "cannot be joined"],
   ]) {

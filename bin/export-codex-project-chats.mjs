@@ -21,8 +21,10 @@ import {
   AssetStoreError,
   DeduplicatedAssetStore,
   embeddedImagePrefixMimeType,
+  normalizeSessionReference,
   probeHardLinkSupport,
 } from "../lib/asset-store.mjs";
+import { displayField } from "../lib/claude-display.mjs";
 import {
   DOCUMENT_ROLE,
   createDocumentMessage,
@@ -126,8 +128,6 @@ const SESSION_KIND = Object.freeze({
 });
 // Physical sources with one ID that are neither identical copies nor one history chain.
 const UNRESOLVED_SOURCE_STATUSES = new Set(["PRESENT_BUT_UNLINKED", "AMBIGUOUS_ORDER", "CONFLICTING_REFERENCE", "REFERENCE_CYCLE"]);
-// Characters that lists show as \uXXXX escapes.
-const DISPLAY_UNSAFE = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 const cliArgv = process.argv.slice(2);
 const { args: cliArgs, error: argumentError } = parseCliInvocation(cliArgv);
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -301,7 +301,7 @@ function argsFromExportOptions(options) {
     const hasIds = options.sessionIds !== undefined;
     const hasCallback = options.onSelectSessions !== undefined;
     if (hasIds === hasCallback) throw new ExportError("INVALID_SESSION_SELECTION", "Session export requires either session IDs or a selection callback, not both");
-    if (hasIds && !isValidSessionKeyList(options.sessionIds)) throw new ExportError("INVALID_SESSION_SELECTION", "Session IDs must be a nonempty list of session IDs from --list-sessions");
+    if (hasIds && !isValidSessionKeyList(options.sessionIds)) throw new ExportError("INVALID_SESSION_SELECTION", "Session IDs must be a nonempty list of selectable session IDs from --list-sessions");
     if (hasCallback && typeof options.onSelectSessions !== "function") throw new ExportError("INVALID_SESSION_SELECTION", "onSelectSessions must be a function");
     if (["workspacePath", "projectFilter", "recordedProjectPath", "onSelectRecordedProject"].some(name => options[name] !== undefined)) {
       throw new ExportError("INVALID_SESSION_SELECTION", "Session export does not take a project: leave out workspacePath, projectFilter, recordedProjectPath and onSelectRecordedProject");
@@ -568,6 +568,10 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   }
   if (!listOnly && !listSessionsOnly && !diagnoseOnly && context.createExportSubdirectory) {
     await probeExportBase(outputDir, sourceProtection, context);
+  } else if (context.sessionSelection) {
+    // Probe the destination volume only: a refused selection creates no output folder.
+    await assertSeparatedExportRoot(outputDir, locations.map((location) => location.root));
+    await probeExportBase(outputDir, sourceProtection, context);
   } else if (!listOnly && !listSessionsOnly && !diagnoseOnly) {
     await assertSeparatedExportRoot(outputDir, locations.map((location) => location.root));
     await ensureSeparatedOutputDirectory(outputDir, sourceProtection);
@@ -749,6 +753,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   } else {
     await assertSeparatedExportRoot(outputDir, locations.map((location) => location.root));
     await ensureSeparatedOutputDirectory(outputDir, sourceProtection);
+    if (context.sessionSelection) await probeHardLinkSupport(outputDir, { io: context.assetStoreOptions.preflightIo, abortSignal: context.abortSignal });
   }
   const exportLock = await acquireExportLock(outputDir, sourceProtection);
   let assetStore = null;
@@ -1099,10 +1104,11 @@ function selectionKeyProjectCounts(metas, keyOf) {
   return new Map([...projects].map(([key, identities]) => [key, identities.size]));
 }
 
-// One rule for the list, the picker, callbacks and --session. Characters that
+// One rule for the list, the picker, callbacks and --session. The asset store
+// must accept the ID as it is, or the export would stop halfway. Characters that
 // lists show as escapes, and unpaired surrogates, do not survive copying.
 function isValidSessionKey(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 256 && value.trim() === value && value.isWellFormed() && !DISPLAY_UNSAFE.test(value);
+  return typeof value === "string" && value.length > 0 && normalizeSessionReference(value) === value && displayField(value) === value;
 }
 
 function isValidSessionKeyList(value) {
@@ -1147,7 +1153,7 @@ async function selectRecordedSessions(metas, entries, titleIndex, context) {
     const chosen = await context.onSelectSessions(Object.freeze({ sessions }));
     throwIfExportAborted(context.abortSignal);
     if (chosen === null || chosen === undefined) throw new ExportError("EXPORT_CANCELLED", "Session selection was cancelled");
-    if (!isValidSessionKeyList(chosen)) throw new ExportError("INVALID_SESSION_SELECTION", "The session selection must be a nonempty list of session IDs");
+    if (!isValidSessionKeyList(chosen)) throw new ExportError("INVALID_SESSION_SELECTION", "The session selection must be a nonempty list of selectable session IDs");
     requested = [...new Set(chosen)];
     if (requested.some(key => !known.has(key))) {
       throw new ExportError("INVALID_SESSION_SELECTION", "Selected session was not in the recorded inventory");
@@ -1285,7 +1291,7 @@ function parseArgs(argv) {
         if (!historyProjectIdentity(value)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "--history-project requires an absolute recorded path.");
         (parsed[name] ||= []).push(value);
       } else if (name === "session") {
-        if (!isValidSessionKey(value)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "--session requires a session ID from --list-sessions.");
+        if (!isValidSessionKey(value)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "--session requires a selectable session ID from --list-sessions.");
         if (!(parsed[name] ||= []).includes(value)) parsed[name].push(value);
       } else parsed[name] = value;
       if (!joined) i += 1;
@@ -4657,12 +4663,8 @@ function printProjectList(metas, context) {
   }
 }
 
-// One line per session: control, line and direction characters in recorded
-// values are shown as \uXXXX escapes. The listed values stay unchanged.
-function displayLine(value) {
-  return [...String(value)].map(character => DISPLAY_UNSAFE.test(character) ? `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}` : character).join("");
-}
-
+// One line per session, escaped for display only. A selectable ID is always
+// shown unchanged, see isValidSessionKey.
 function printSessionList(metas, context, stateOf) {
   const { sessionsDir, includeArchived, archivedSessionsDir } = context;
   console.log(`Active sessions directory: ${sessionsDir}`);
@@ -4684,7 +4686,7 @@ function printSessionList(metas, context, stateOf) {
     const shownId = state.selectionKey || meta.id || path.basename(meta.file || "", ".jsonl") || "unknown id";
     const reason = state.ambiguous ? `ID in ${state.projectCount} projects` : state.unresolved ? "conflicting source files" : "no usable ID";
     const id = state.selectable ? shownId : `${shownId} (${reason}: not selectable with --session)`;
-    console.log(`- [${storage}] ${[title, project, started, id, path.basename(meta.file || "")].map(displayLine).join(" | ")}`);
+    console.log(`- [${storage}] ${[title, project, started, id, path.basename(meta.file || "")].map(value => displayField(value)).join(" | ")}`);
   }
   console.log("");
   console.log("Note: byte-identical copies with the same session ID are shown once only after full size and SHA-256 proof; other multi-source relations remain explicit.");

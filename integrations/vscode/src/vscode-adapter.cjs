@@ -339,7 +339,7 @@ function createExtensionAdapter(vscode, injected = {}) {
         ...session, date: session.startedAt, usable: session.selectable,
         marker: session.ambiguous ? `ID in ${session.projectCount} projects` : session.unresolved ? "conflicting source files" : session.selectable ? "" : "no usable ID",
         // Conflicting sources also stop every project export that includes them.
-        refusal: session.ambiguous || session.unresolved ? "Its source files share one ID but cannot be joined." : "Export its project instead.",
+        refusal: session.ambiguous || session.unresolved ? "Its source files share one ID but cannot be joined." : "Try exporting its project instead. That stops as well if the archive cannot store its ID.",
       }));
       const chosen = await chooseSessions(entries, "Codex", displayRecordedPath);
       return chosen ? { exporter, codexHome, scopeOptions: { scope: "sessions", selectedSessions: chosen } } : null;
