@@ -168,7 +168,8 @@ The exporter probes exclusive hard-link publication inside the target filesystem
 
 Each session entry records:
 
-- `session_id` and `storage` (`active` or `archived`);
+- `session_id`, the archive key of the session, and `storage` (`active` or `archived`);
+- `source_session_id`, only when the archive key is not the recorded ID: the recorded ID unchanged, or an empty string if none is recorded;
 - `source_root` (`sessions` or `archived_sessions`);
 - a validated forward-slash `source_relative_path` beneath that root;
 - `source_original_filename`;
@@ -228,9 +229,26 @@ Syntactically invalid JSON remains present in the original source, but parsing f
 
 ## Session identity and deduplication
 
-The exporter uses `session_meta.payload.id` when available and can recover a standard session ID from a `rollout-...-<id>.jsonl` filename when metadata is incomplete.
+The exporter uses the session ID in a `rollout-...-<id>.jsonl` filename. Without one, it uses the first `session_meta` that names an ID, even if earlier records have none; an ID that the file has already named as its ancestor is not its own. IDs that differ only in case count as the same; the recorded spelling is kept.
 
-Files with the same stable session ID are not merged or preferred merely because one is active, newer, or similarly named. Byte-identical full files may share one deterministic canonical source after length and SHA-256 proof; the current selection rule then prefers active storage followed by timestamp and path. Nonidentical files require one explicit `history_base` chain with a unique terminal source. Unlinked, forked, conflicting, or cyclic groups fail closed. Different IDs are not merged merely because titles or contents match.
+In a Codex archive, `sessions[].session_id` is the archive key. It is unique in the archive, and every internal reference uses it: asset uses, `session_model_histories`, `history_reference_closure[].session_id`, `coverage.logical_threads[].session_id`, and `logical_thread_id`. A unique recorded ID is its own key if the asset manifest can store it unchanged: text of at most 256 characters without outer spaces, `/`, `\`, `:`, C0 control characters, DEL, or unpaired surrogates. All other sessions get a derived key and the additional field `source_session_id`:
+
+- `id-` plus the first 16 hexadecimal digits of the SHA-256 of the recorded ID as a JSON string, if the ID cannot be stored;
+- `no-id-` plus the same digits for `<source_root>/<source_relative_path>`, if no ID is recorded.
+
+If a recorded ID already equals a derived key, the derived key is hashed again. Repeated keys get a free suffix `~1`, `~2`, and so on. `coverage.physical_sources[].thread_id` and history segments keep the recorded IDs; `thread_id` is empty if none is recorded. Reading views show the recorded ID next to a derived key. A derived key is not a selection ID for `--session`.
+
+Format version 1 stays. This is not a purely additive change: for the sessions above, `session_id` was the recorded ID before, for example one with outer spaces, and is now a derived key. The version still fits because:
+
+- `session_id` stays the string that links the parts of one archive, and manifest validation has never read it as anything else. Regular sessions keep the same manifest entry.
+- Claude Code archives of version 1 already use a derived `session_id` with the recorded ID in `source_session_id`.
+- Archives without `source_session_id` stay readable. There, `session_id` is the recorded ID, or empty or `metadata-...` if the export found none.
+
+Repeating an export into an archive with earlier keys can stop with `EXPORT_DESTINATION_COLLISION`, as for any other changed content. An earlier archive of a session whose ID has outer spaces and that contains embedded assets can be refused with `INVALID_PREVIOUS_MANIFEST`; earlier exporters refuse it too. In both cases, use a new, empty output folder. Derived keys are not permanent session identities across archives: a `no-id-` key changes when its file is moved, archived, or compressed, and a suffix depends on the other sessions in the export. Compare sessions by `source_session_id`, or by `session_id` where that field is absent.
+
+Files without any ID are separate sessions. Only byte-identical copies can share one source. A project or complete export reads each selected session whose first record has no ID once more to look for a later one. If another selected file, or any file that names its ID in the file name or first record, has the same ID, the rule below applies: proven byte-identical copies are one session, different content stops the export before an archive is written. Sessions outside the selection are not read for a later ID.
+
+Files with the same stable session ID are not merged or preferred merely because one is active, newer, or similarly named. Byte-identical full files may share one deterministic canonical source after length and SHA-256 proof; the current selection rule then prefers active storage followed by timestamp and path. For a paginated continuation, copies whose file name gives a rollout ID come first, because the history chain needs it. Nonidentical files require one explicit `history_base` chain with a unique terminal source. Unlinked, forked, conflicting, or cyclic groups fail closed. Different IDs are not merged merely because titles or contents match.
 
 The manifest preserves the session ID, active/archived source classification, source mapping, original filename, raw hash, and physical raw line order required for later tooling.
 
