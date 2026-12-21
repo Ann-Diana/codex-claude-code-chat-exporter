@@ -394,26 +394,22 @@ function createExtensionAdapter(vscode, injected = {}) {
   }
 
   // A plain-text list of sessions, newest first. Each entry shows date, time,
-  // folder and a short ID long enough to tell entries apart. The display is
-  // bounded before anything is formatted: a longer list stops with an
-  // explanation instead of leaving entries out. Titles are shortened and made
-  // visible for display only; the choice returns the original entries.
+  // folder and a short ID long enough to tell entries apart. Every entry is
+  // bounded before it is formatted, and the total counts the text actually
+  // shown: a longer list stops with an explanation instead of leaving entries
+  // out. Titles are shortened and made visible for display only; the choice
+  // returns the original entries.
   async function chooseSessions(sessions, sourceLabel, show) {
     if (!sessions.length) {
       await vscode.window.showWarningMessage(`No ${sourceLabel} sessions were found.`);
       return null;
     }
-    let remaining = SESSION_PICKER_LIMITS.totalUnits;
-    for (const session of sessions) {
-      const cost = sessionDisplayCost(session);
-      if (cost > SESSION_PICKER_LIMITS.entryUnits || cost > remaining) {
-        throw createAdapterError("SESSION_PICKER_DISPLAY_LIMIT", `The ${sourceLabel} session list exceeds the display limit and could not be shown in full. Export a project instead, or use the CLI with --list-sessions and --session.`);
-      }
-      remaining -= cost;
-    }
+    const tooLong = () => createAdapterError("SESSION_PICKER_DISPLAY_LIMIT", `The ${sourceLabel} session list exceeds the display limit and could not be shown in full. Export a project instead, or use the CLI with --list-sessions and --session.`);
+    if (sessions.some(session => sessionDisplayCost(session) > SESSION_PICKER_LIMITS.entryUnits)) throw tooLong();
     // Only entries with a selection key show an ID; others are marked instead.
     const shownIds = sessions.map(session => (session.selectionKey ? session.sessionId || session.selectionKey : ""));
     const shortIds = distinctPrefixes(shownIds, 8);
+    let remaining = SESSION_PICKER_LIMITS.totalUnits;
     const items = sessions.map((session, index) => {
       const cwd = typeof session.cwd === "string" ? session.cwd : "";
       const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
@@ -422,12 +418,15 @@ function createExtensionAdapter(vscode, injected = {}) {
       if (shownIds[index]) parts.push(show(shortIds[index]));
       if (session.marker) parts.push(session.marker);
       const storage = session.projectStorageDir && (!cwd || session.ambiguous) ? ` · project folder ${show(session.projectStorageDir)}` : "";
-      return {
+      const item = {
         label: title || "Untitled session",
         description: parts.join(" · "),
         detail: (cwd ? show(cwd) : "No recorded working directory") + storage,
         session,
       };
+      remaining -= SESSION_PICKER_LIMITS.itemUnits + item.label.length + item.description.length + item.detail.length;
+      if (remaining < 0) throw tooLong();
+      return item;
     });
     const picked = await vscode.window.showQuickPick(items, {
       title: `Choose ${sourceLabel} sessions`,
@@ -1199,13 +1198,15 @@ function resolveConfiguredProfile(explicitProfile) {
   return explicitProfile || "complete";
 }
 
-// UTF-16 code units for the session picker, including a fixed allowance per
-// entry. Display escaping emits at most six units per input unit.
-const SESSION_PICKER_LIMITS = Object.freeze({ entryUnits: 64 * 1024, totalUnits: 1024 * 1024, titleUnits: 4096 });
+// UTF-16 code units for the session picker. entryUnits bounds one entry
+// before it is formatted: display escaping emits at most six units per input
+// unit, and a title shows at most 120 characters (240 units). totalUnits
+// bounds the text shown for the whole list, plus itemUnits per entry.
+const SESSION_PICKER_LIMITS = Object.freeze({ entryUnits: 64 * 1024, totalUnits: 8 * 1024 * 1024, itemUnits: 64, titleUnits: 4096, shownTitleUnits: 240 });
 
 function sessionDisplayCost(session) {
   const length = value => (typeof value === "string" ? value.length : 0);
-  return 256 + 6 * Math.min(length(session.title), SESSION_PICKER_LIMITS.titleUnits) + 12 * length(session.cwd)
+  return 256 + 6 * Math.min(length(session.title), SESSION_PICKER_LIMITS.shownTitleUnits) + 12 * length(session.cwd)
     + 6 * length(session.sessionId) + 6 * length(session.projectStorageDir) + 2 * length(session.marker);
 }
 

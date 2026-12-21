@@ -14,4 +14,5 @@
 - Check CI implications early.
 - Run Codex Security after security-relevant changes and once comprehensively before a release, not after every small step.
 - Do not push, tag, release, publish to npm, or publish to a marketplace without an explicit request.
+- Do not add tool attribution such as "Generated with ..." or "Co-Authored-By" lines to commits, pull requests, or other texts.
 - Do not use subagents for this assignment.

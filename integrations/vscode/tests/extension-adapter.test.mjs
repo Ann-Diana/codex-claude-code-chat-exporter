@@ -3035,16 +3035,28 @@ for (const allow of [false, true]) {
   assert.equal(changed.results.length, 0, "a session that changed after the choice is not exported");
   assert.equal(changed.outcome?.code, "RECORDED_PROJECT_INVENTORY_CHANGED");
 
-  // Display limits are checked before anything is formatted, per entry and in total.
+  // Long titles count only as far as they are shown, so a large history with
+  // long first messages still opens completely.
+  const longTitlesHome = path.join(temp, "single-session-long-titles");
+  const longTitles = [];
+  for (let i = 0; i < 1200; i += 1) {
+    await writeCodexSession(longTitlesHome, `rollout-title-${i}.jsonl`, `title-${i}`, oneWorkspace, "2026-09-01T10:00:00.000Z");
+    longTitles.push(JSON.stringify({ id: `title-${i}`, thread_name: `Title ${i} ` + "\u0007".repeat(5000), updated_at: "" }));
+  }
+  await fsp.writeFile(path.join(longTitlesHome, "session_index.jsonl"), longTitles.join("\n") + "\n");
+  const allShown = await runCodex(() => [], longTitlesHome);
+  assert.equal(allShown.outcome?.code, undefined, "a long list with long titles is not refused");
+  assert.equal(allShown.shown.items.length, 1200, "every session is offered");
+  assert.ok(allShown.shown.items.every(item => /^Title \d+ (\\u0007)+…$/.test(item.label) && item.label.length <= 6 * 120), "titles are shortened and their control characters shown");
+  assert.equal(new Set(allShown.shown.items.map(item => item.session.sessionId)).size, 1200);
+
+  // One entry is bounded before it is formatted, and the whole list by the text it shows.
   const longPathHome = path.join(temp, "single-session-long-path");
   await writeCodexSession(longPathHome, "rollout-long.jsonl", "long-path", path.join(oneWorkspace, "\u0001".repeat(6000)), "2026-09-01T10:00:00.000Z");
   const manyHome = path.join(temp, "single-session-many");
-  const index = [];
-  for (let i = 0; i < 45; i += 1) {
-    await writeCodexSession(manyHome, `rollout-many-${i}.jsonl`, `many-${i}`, oneWorkspace, "2026-09-01T10:00:00.000Z");
-    index.push(JSON.stringify({ id: `many-${i}`, thread_name: "\u0007".repeat(5000), updated_at: "" }));
+  for (let i = 0; i < 150; i += 1) {
+    await writeCodexSession(manyHome, `rollout-many-${i}.jsonl`, `many-${i}`, path.join(oneWorkspace, "\u0001".repeat(5000)), "2026-09-01T10:00:00.000Z");
   }
-  await fsp.writeFile(path.join(manyHome, "session_index.jsonl"), index.join("\n") + "\n");
   for (const codexHome of [longPathHome, manyHome]) {
     const limited = await runCodex(() => { throw new Error("the picker must not open"); }, codexHome);
     assert.equal(limited.shown, undefined);
