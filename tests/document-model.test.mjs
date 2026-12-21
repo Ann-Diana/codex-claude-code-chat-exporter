@@ -233,6 +233,58 @@ test("document model ends a link target at its matching parenthesis", () => {
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
+test("document model keeps an unclosed link target from swallowing later links", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 6,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const cases = [
+    ["Quellen (siehe [A](https://a.invalid/ und [B](https://b.invalid/) sowie [C](https://c.invalid/)).",
+      [["text", "Quellen (siehe [A](https://a.invalid/ und "], ["link", "B", "https://b.invalid/"], ["text", " sowie "], ["link", "C", "https://c.invalid/"], ["text", ")."]]],
+    ["Siehe ([A](https://a.invalid/ oder [B](https://b.invalid/)).",
+      [["text", "Siehe ([A](https://a.invalid/ oder "], ["link", "B", "https://b.invalid/"], ["text", ")."]]],
+    ["[A](https://a.invalid/ dann [Option b) Start](https://b.invalid/) danach",
+      [["text", "[A](https://a.invalid/ dann "], ["link", "Option b) Start", "https://b.invalid/"], ["text", " danach"]]],
+    ["[A](https://a.invalid/ dann [Use `)`](https://b.invalid/) danach",
+      [["text", "[A](https://a.invalid/ dann "], ["link", "Use `)`", "https://b.invalid/"], ["text", " danach"]]],
+    ["Quellen (siehe [A](https://a.invalid/) und [B](https://b.invalid/) sowie [C](https://c.invalid/)).",
+      [["text", "Quellen (siehe "], ["link", "A", "https://a.invalid/"], ["text", " und "], ["link", "B", "https://b.invalid/"], ["text", " sowie "], ["link", "C", "https://c.invalid/"], ["text", ")."]]],
+    ["[Java](https://de.wikipedia.org/wiki/Java_(Programmiersprache))",
+      [["link", "Java", "https://de.wikipedia.org/wiki/Java_(Programmiersprache)"]]],
+    ["[x](https://example.invalid/a_(b_(c))_d?x=1&y=two#sec_(d))",
+      [["link", "x", "https://example.invalid/a_(b_(c))_d?x=1&y=two#sec_(d)"]]],
+    [String.raw`[notes](C:\Demo\notes (draft).docx)`, [["link", "notes", "file-link"]]],
+    [String.raw`[notes](C:\Demo\(1).docx)`, [["link", "notes", "file-link"]]],
+    [String.raw`[my notes](C:\My Docs\notes (draft) v2.docx) end`, [["link", "my notes", "file-link"], ["text", " end"]]],
+    ["[Docs \\[draft](https://a.invalid/(x)) and [Use `)`](https://b.invalid/)",
+      [["link", String.raw`Docs \[draft`, "https://a.invalid/(x)"], ["text", " and "], ["link", "Use `)`", "https://b.invalid/"]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
+test("document model never continues a link target across a line break", () => {
+  for (const lineBreak of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+    for (const source of [`[A](https://a.invalid/start${lineBreak}Ende) [B](https://b.invalid/)`, `[A](https://a.invalid/start${lineBreak}) [B](https://b.invalid/)`]) {
+      const inlines = createDocumentMessage({
+        sessionId: "11111111-1111-7111-8111-111111111111",
+        recordOrdinal: 7,
+        role: DOCUMENT_ROLE.USER,
+        text: source,
+      }).blocks.flatMap(block => block.inlines);
+      const name = JSON.stringify(source);
+      assert.deepEqual(inlines.filter(inline => inline.kind === "link").map(inline => [inline.label, inline.target, inline.blocked]), [["B", "https://b.invalid/", false]], name);
+      const shown = inlines.map(inline => inline.kind === "link" ? "" : inline.text).join("");
+      assert.ok(shown.startsWith("[A](https://a.invalid/start"), name);
+      assert.ok(shown.endsWith(") "), name);
+      assert.ok(!shown.includes("blocked"), name);
+    }
+  }
+});
+
 test("document model rejects ambiguous origins and unknown roles", () => {
   assert.throws(() => createSessionDocumentHeader({}), /session ID is required/);
   assert.throws(() => createDocumentMessage({ sessionId: "session", recordOrdinal: 0, role: DOCUMENT_ROLE.USER }), /positive integer/);
