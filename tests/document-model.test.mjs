@@ -142,6 +142,23 @@ test("document model allows only canonical bounded HTTP and HTTPS targets", () =
   }
 });
 
+test("document model starts a link label at its own opening bracket", () => {
+  const message = createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 3,
+    role: DOCUMENT_ROLE.USER,
+    text: "[27] user: Check the later - [notes.docx](C:\\Synthetic\\notes.docx) and [a [b] c](https://example.invalid/) end",
+  });
+  const inlines = message.blocks[0].inlines;
+  assert.deepEqual(inlines.map(inline => [inline.kind, inline.text ?? inline.label, inline.blocked ?? null]), [
+    ["text", "[27] user: Check the later - ", null],
+    ["link", "notes.docx", true],
+    ["text", " and ", null],
+    ["link", "a [b] c", false],
+    ["text", " end", null],
+  ]);
+});
+
 test("document model rejects ambiguous origins and unknown roles", () => {
   assert.throws(() => createSessionDocumentHeader({}), /session ID is required/);
   assert.throws(() => createDocumentMessage({ sessionId: "session", recordOrdinal: 0, role: DOCUMENT_ROLE.USER }), /positive integer/);

@@ -20,6 +20,7 @@ import {
   resolveExportProfile,
   slug,
 } from "../bin/export-codex-project-chats.mjs";
+import { renderHtmlIndex } from "../lib/archive-index.mjs";
 
 assert.equal(resolveExportProfile(undefined, false), EXPORT_PROFILE.COMPLETE);
 assert.equal(resolveExportProfile(undefined, true), EXPORT_PROFILE.READABLE);
@@ -105,6 +106,17 @@ assert.match(guardHints, /--allow-output-in-tool-dir/);
 
 const noSessionHints = formatErrorWithHints(new ExportError("NO_SESSIONS", "No Codex sessions found: C:\\missing"));
 assert.match(noSessionHints, /--archived-dir/);
+
+const indexRows = [{ project: "C:\\Synthetic\\Work\\alpha", project_name: "alpha", title: "Synthetic", session_id: "s1", storage: "active", started_at: "2026-09-01T10:00:00.000Z", updated_at: "2026-09-01T10:00:00.000Z", markdown_file: "md/s1.md", pdf_file: "pdf/s1.pdf" }];
+const codexIndex = renderHtmlIndex(indexRows, "2026-09-01T10:00:00.000Z");
+assert.match(codexIndex, /<a href="md\/s1\.md" target="_blank" rel="noopener">s1\.md<\/a>/, "documents open in a new tab");
+assert.match(codexIndex, /<a href="pdf\/s1\.pdf" target="_blank" rel="noopener">/);
+assert.equal((codexIndex.match(/<a href=/g) || []).length, (codexIndex.match(/<a href="[^"]*" target="_blank" rel="noopener">/g) || []).length, "every index link opens a new tab");
+assert.match(codexIndex, /<span class="project-name" title="C:\\Synthetic\\Work\\alpha">alpha<\/span>/, "the full project path is available on hover");
+assert.match(codexIndex, /\.input-shell input:focus-visible \{ outline: none; \}/, "the search field shows one focus ring");
+const claudeIndex = renderHtmlIndex(indexRows, "2026-09-01T10:00:00.000Z", { source: "claude-code" });
+assert.match(claudeIndex, /\.project-name \{ display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; /, "long Claude project names end with an ellipsis instead of a scroll bar");
+assert.doesNotMatch(claudeIndex, /overflow-x: auto; color/);
 
 const noSelectionHints = formatErrorWithHints(new ExportError("NO_SELECTION", "Choose a selection."));
 assert.match(noSelectionHints, /--all/);

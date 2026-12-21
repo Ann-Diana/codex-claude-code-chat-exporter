@@ -218,7 +218,7 @@ assert.match(html, /archived/);
 assert.match(html, /gpt-test/);
 assert.match(html, /<th>Raw<\/th>/, "raw-enabled HTML indexes should include the Raw column");
 assert.match(html, /href="raw\//, "raw-enabled HTML indexes should link to current raw snapshots");
-assert.equal((html.match(/href="assets\/[0-9a-f]{64}\.bin">Attachment [12] \(file\)<\/a>/g) || []).length, 2);
+assert.equal((html.match(/href="assets\/[0-9a-f]{64}\.bin" target="_blank" rel="noopener">Attachment [12] \(file\)<\/a>/g) || []).length, 2);
 assert.doesNotMatch(html, /<img src="assets\/[0-9a-f]{64}\.bin"/, "non-renderable assets must never be emitted as images");
 
 const apiOutputDir = path.join(temp, "api-output");
