@@ -266,6 +266,43 @@ test("document model keeps an unclosed link target from swallowing later links",
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
+test("document model keeps local targets with brackets blocked and web targets with brackets whole", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 8,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const blocked = [
+    [String.raw`C:\My Docs\notes [draft].docx`, "file-link"],
+    [String.raw`C:\My Docs\notes[draft].docx`, "file-link"],
+    ["/home/demo/My Docs/[x].docx", "file-link"],
+    [String.raw`C:\My Docs\[x].docx`, "file-link"],
+    [String.raw`C:\Demo\(1).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes (draft) v2.docx`, "file-link"],
+    [String.raw`C:\My Docs\notes [draft] (2).docx`, "file-link"],
+    [String.raw`\\server\My Share\notes [draft] (2).docx`, "network-path"],
+    ["//server/My Share/notes [draft].docx", "network-path"],
+    ["file:///C:/My Docs/notes [draft] (2).docx", "file-link"],
+  ];
+  for (const [target, reason] of blocked) {
+    const text = `see [notes](${target}) end`;
+    assert.deepEqual(inlinesOf(text), [["text", "see "], ["link", "notes", reason], ["text", " end"]], text);
+  }
+  const web = [
+    ["https://example.invalid/?filter[name]=a", "https://example.invalid/?filter[name]=a"],
+    ["https://[2001:db8::1]/docs", "https://[2001:db8::1]/docs"],
+  ];
+  for (const [target, href] of web) {
+    for (const [before, after] of [["", ""], [" ", ""], ["", " "], [" ", " "], ["\t", "\t"]]) {
+      const text = `[web](${before}${target}${after}) end`;
+      assert.deepEqual(inlinesOf(text), [["link", "web", href], ["text", " end"]], JSON.stringify(text));
+    }
+  }
+});
+
 test("document model never continues a link target across a line break", () => {
   for (const lineBreak of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
     for (const source of [`[A](https://a.invalid/start${lineBreak}Ende) [B](https://b.invalid/)`, `[A](https://a.invalid/start${lineBreak}) [B](https://b.invalid/)`]) {
