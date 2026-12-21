@@ -8,7 +8,7 @@
 - Find a Codex session ID that appears only later in the file. Identical copies are exported once, and conflicting files with the same ID stop the export.
 - Show invisible direction marks in session titles and recorded paths as readable codes, distinct from the same code typed as text.
 - Ask for a Marketplace rating after the third successful export, at most three times in total. The reminder state stays local. Only **Rate** opens the Marketplace.
-- Open documents from the HTML index in a new tab, show the full project path or Claude Code storage folder on hover and end long Claude Code project names with an ellipsis. The search field shows a single focus ring that stays visible in high-contrast themes. In Word and PDF, text before a link, such as “[27]”, stays plain text, and escaped brackets or code no longer split a link.
+- Open documents from the HTML index in a new tab, show the full project path or Claude Code storage folder on hover and end long Claude Code project names with an ellipsis. The search field shows a single focus ring that stays visible in high-contrast themes. In Word and PDF, text before a link, such as “[27]”, stays plain text, and escaped brackets or code no longer split a link. Link targets keep their own parentheses, as in Wikipedia addresses, and an unclosed target no longer hides the next link.
 - Show typical uses, an example of the export results and the current export choices in the extension README. Update GitHub links for the renamed repository.
 
 ## 0.2.38

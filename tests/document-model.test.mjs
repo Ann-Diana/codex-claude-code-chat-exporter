@@ -203,6 +203,36 @@ test("document model matches link labels around escapes, code and unmatched brac
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
+test("document model ends a link target at its matching parenthesis", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 5,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const cases = [
+    ["[Java](https://de.wikipedia.org/wiki/Java_(Programmiersprache)) end",
+      [["link", "Java", "https://de.wikipedia.org/wiki/Java_(Programmiersprache)"], ["text", " end"]]],
+    ["[x](https://example.invalid/a_(b_(c))_d) and [y](https://example.invalid/y)",
+      [["link", "x", "https://example.invalid/a_(b_(c))_d"], ["text", " and "], ["link", "y", "https://example.invalid/y"]]],
+    ["[a](https://example.invalid/a)) x",
+      [["link", "a", "https://example.invalid/a"], ["text", ") x"]]],
+    ["[a](https://a.example.invalid/ [b](https://example.invalid/b)",
+      [["text", "[a](https://a.example.invalid/ "], ["link", "b", "https://example.invalid/b"]]],
+    ["[a](https://a.example.invalid/ [b](https://example.invalid/b) [c](https://example.invalid/c)",
+      [["text", "[a](https://a.example.invalid/ "], ["link", "b", "https://example.invalid/b"], ["text", " "], ["link", "c", "https://example.invalid/c"]]],
+    ["see [a](https://example.invalid/",
+      [["text", "see [a](https://example.invalid/"]]],
+    [String.raw`[notes](C:\Demo\notes (draft).docx) end`,
+      [["link", "notes", "file-link"], ["text", " end"]]],
+    ["[a](https://example.invalid/(x\n) [b](https://example.invalid/b)",
+      [["text", "[a](https://example.invalid/(x\n) "], ["link", "b", "https://example.invalid/b"]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
 test("document model rejects ambiguous origins and unknown roles", () => {
   assert.throws(() => createSessionDocumentHeader({}), /session ID is required/);
   assert.throws(() => createDocumentMessage({ sessionId: "session", recordOrdinal: 0, role: DOCUMENT_ROLE.USER }), /positive integer/);
