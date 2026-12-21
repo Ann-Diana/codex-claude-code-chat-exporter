@@ -159,6 +159,50 @@ test("document model starts a link label at its own opening bracket", () => {
   ]);
 });
 
+test("document model matches link labels around escapes, code and unmatched brackets", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 4,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks[0].inlines.map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const cases = [
+    [String.raw`[27] user: Check - [notes.docx](C:\Demo\notes.docx)`,
+      [["text", "[27] user: Check - "], ["link", "notes.docx", "file-link"]]],
+    [String.raw`[Docs \[draft](https://example.invalid/)`,
+      [["link", String.raw`Docs \[draft`, "https://example.invalid/"]]],
+    [String.raw`[27] user: [Docs \] draft](https://example.invalid/)`,
+      [["text", "[27] user: "], ["link", String.raw`Docs \] draft`, "https://example.invalid/"]]],
+    ["[Docs `[` x](https://example.invalid/)",
+      [["link", "Docs `[` x", "https://example.invalid/"]]],
+    ["[27] user: foo](https://example.invalid/)",
+      [["text", "[27] user: foo](https://example.invalid/)"]]],
+    ["[27] user: [a [b [c]] d](https://example.invalid/)",
+      [["text", "[27] user: "], ["link", "a [b [c]] d", "https://example.invalid/"]]],
+    ["[a](https://a.example.invalid/)[b](http://b.example.invalid/x) and [c](https://c.example.invalid/)",
+      [["link", "a", "https://a.example.invalid/"], ["link", "b", "http://b.example.invalid/x"], ["text", " and "], ["link", "c", "https://c.example.invalid/"]]],
+    ["[x] (y) z] [ok](https://example.invalid/)",
+      [["text", "[x] (y) z] "], ["link", "ok", "https://example.invalid/"]]],
+    [String.raw`[a \\[b](https://example.invalid/)`,
+      [["text", String.raw`[a \\`], ["link", "b", "https://example.invalid/"]]],
+    [String.raw`[a \\\[b](https://example.invalid/)`,
+      [["link", String.raw`a \\\[b`, "https://example.invalid/"]]],
+    [String.raw`\[a](https://example.invalid/)`,
+      [["text", String.raw`\[a](https://example.invalid/)`]]],
+    ["`[a](https://example.invalid/)` and [b](https://example.invalid/)",
+      [["text", "`[a](https://example.invalid/)` and "], ["link", "b", "https://example.invalid/"]]],
+    ["`` [x` `` [y](https://example.invalid/)",
+      [["text", "`` [x` `` "], ["link", "y", "https://example.invalid/"]]],
+    ["`open [a](https://example.invalid/)",
+      [["text", "`open "], ["link", "a", "https://example.invalid/"]]],
+    [String.raw`[share](\\server\share) [file](file:///C:/x) [web](http://example.invalid/w)`,
+      [["link", "share", "network-path"], ["text", " "], ["link", "file", "file-link"], ["text", " "], ["link", "web", "http://example.invalid/w"]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
 test("document model rejects ambiguous origins and unknown roles", () => {
   assert.throws(() => createSessionDocumentHeader({}), /session ID is required/);
   assert.throws(() => createDocumentMessage({ sessionId: "session", recordOrdinal: 0, role: DOCUMENT_ROLE.USER }), /positive integer/);
