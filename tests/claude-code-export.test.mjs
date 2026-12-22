@@ -35,6 +35,7 @@ import { assertExactProjectArgument, displayField, formatProjectLine, runClaudeC
 import { DISCOVERY_BYTES_PER_ENTRY, DISCOVERY_LIMITS, ROUTE_READ_LIMIT_BYTES, SESSION_METADATA_LIMITS, claudeProjectIdentity, compareTimestamps, discoverClaudeCodeSessions, discoveryEntryBytes, projectClaudeCodeRecord, readClaudeCodeSessionMeta, readClaudeCodeSessionRoute, splitRuntimeContext } from "../lib/claude-code-source.mjs";
 import { createSourceProtection } from "../lib/path-safety.mjs";
 import { streamSessionRecords } from "../lib/session-record-reader.mjs";
+import { DOCUMENT_TITLE_CASES, assertNoLocalTarget, readDocumentTitles } from "./fixtures/document-titles.mjs";
 import {
   ALPHA_CWD,
   BETA_CWD,
@@ -2308,6 +2309,46 @@ test("Claude Code keys that start with hyphens work as --session=<key>, and unus
     const direct = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "api"), scope: "sessions", sessionIds: [key] });
     assert.equal(direct.exportedSessionCount, 1);
     await assert.rejects(exportClaudeCodeArchive({ claudeHome: home, outputDirectory: path.join(root, "odd"), scope: "sessions", sessionIds: [`${odd}/${id}`] }), { code: "INVALID_SESSION_SELECTION" });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Word and PDF titles taken from the first message hide local link targets", async () => {
+  const root = await tempRoot("claude-titles-");
+  try {
+    const home = path.join(root, "home");
+    const customTitle = "Custom [notes](C:\\Private Docs\\plan.docx)";
+    const cases = [
+      ...DOCUMENT_TITLE_CASES,
+      { name: "custom session title", prompt: "Please check the parser.", customTitle, title: customTitle },
+      { name: "tag-only message", prompt: "<system-reminder>See [notes](/srv/Private Docs/a.md)</system-reminder>", title: "<system-reminder>See notes</system-reminder>" },
+    ];
+    const id = (index) => `d${String(index).padStart(7, "0")}-1111-4111-8111-111111111111`;
+    for (const [index, { prompt, customTitle: custom }] of cases.entries()) {
+      await writeJsonl(path.join(home, "projects", "-work-alpha", `${id(index)}.jsonl`), [
+        { type: "user", uuid: "u1", parentUuid: null, sessionId: id(index), cwd: ALPHA_CWD, timestamp: "2026-12-04T09:00:00.000Z", message: { role: "user", content: prompt } },
+        ...(custom ? [{ type: "custom-title", customTitle: custom, sessionId: id(index) }] : []),
+      ]);
+    }
+    for (const exportProfile of ["complete", "readable"]) {
+      const out = path.join(root, exportProfile);
+      const result = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: out, scope: "all", exportProfile, documentFormats: ["docx", "pdf"] });
+      const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
+      for (const [index, { name, prompt, title, customTitle: custom }] of cases.entries()) {
+        const label = `${exportProfile}: ${name}`;
+        const row = manifest.sessions.find((session) => session.session_id === id(index));
+        const { documentText, ...titles } = await readDocumentTitles(out, row);
+        assert.deepEqual(titles, { heading: title, property: title, pdf: title }, label);
+        if (!custom) assertNoLocalTarget(documentText, label);
+        const recorded = custom || prompt;
+        assert.equal(row.title, recorded.length > 96 ? `${recorded.slice(0, 95).trimEnd()}…` : recorded, `${label}: the manifest keeps the recorded title`);
+        const markdown = decodeEntities(await fs.readFile(path.join(out, row.markdown_file), "utf8"));
+        assert.ok(markdown.includes(`# ${row.title}\n`), `${label}: Markdown keeps the recorded title`);
+        assert.ok(markdown.includes(prompt), `${label}: Markdown keeps the message`);
+        if (exportProfile === "complete") assert.deepEqual(await fs.readFile(path.join(out, row.raw_export_file)), await fs.readFile(path.join(home, "projects", "-work-alpha", `${id(index)}.jsonl`)), label);
+      }
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

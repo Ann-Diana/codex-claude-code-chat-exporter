@@ -30,6 +30,8 @@ import {
   DOCUMENT_ROLE,
   createDocumentMessage,
   createSessionDocumentHeader,
+  deriveDocumentTitle,
+  MAX_TITLE_SOURCE_LENGTH,
 } from "../lib/document-model.mjs";
 import {
   buildDeterministicDocx,
@@ -2518,15 +2520,13 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
     if (meta.id !== (parsedMeta.id || "")) throw new ExportError("SOURCE_SNAPSHOT_MISMATCH", `Parsed session ID differs from scanned source: ${sourceOriginalFilename}`);
     const indexed = parsedMeta.id ? (titleIndex.get(parsedMeta.id) || {}) : {};
     const titleResolution = resolveDisplayTitle({ ...parsedMeta, id: meta.id && sessionKey }, indexed.threadName);
-    const readableTitle = context.exportProfile === EXPORT_PROFILE.READABLE
-      ? normalizeReadableMessageText(titleResolution.displayTitle, { role: "USER" })
-      : titleResolution.displayTitle;
-    const displayTitle = redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
+    const displayTitle = presentTitle(titleResolution.displayTitle, context);
     renderMeta = {
       ...parsedMeta,
       sessionKey,
       recordedSessionId,
       displayTitle,
+      documentTitle: presentTitle(titleResolution.documentTitle, context),
       file: parsePath,
       indexedTitleStatus: titleResolution.indexedTitleStatus,
       sourceRootPath: meta.sourceRootPath,
@@ -2936,7 +2936,6 @@ function createArchiveCoverage(rows, context) {
 }
 
 async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseName, context) {
-  const { redactMarkdown } = context;
   const parseStart = performance.now();
   const meta = await readSessionMeta(entry.file, {
     collectAttachmentMetrics: Boolean(profiler),
@@ -2950,10 +2949,7 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
   profiler?.recordSession(meta, profilePhaseName, parseMs, meta.fileSize, 0);
   const indexed = meta.id ? (titleIndex.get(meta.id) || {}) : {};
   const titleResolution = resolveDisplayTitle(meta, indexed.threadName);
-  const readableTitle = context.exportProfile === EXPORT_PROFILE.READABLE
-    ? normalizeReadableMessageText(titleResolution.displayTitle, { role: "USER" })
-    : titleResolution.displayTitle;
-  const title = redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
+  const title = presentTitle(titleResolution.displayTitle, context);
   return {
     ...meta,
     title,
@@ -2965,6 +2961,11 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
     sourceRootPath: entry.sourceRootPath,
     storage: entry.storage,
   };
+}
+
+function presentTitle(title, { exportProfile, redactMarkdown }) {
+  const readableTitle = exportProfile === EXPORT_PROFILE.READABLE ? normalizeReadableMessageText(title, { role: "USER" }) : title;
+  return redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
 }
 
 // The first session_meta that names an ID decides, even if an earlier one has
@@ -3639,10 +3640,13 @@ function classifyRuntimeContextTypes(text) {
 }
 
 function deriveUserDisplayTitle(text, maxLength = 96) {
+  return deriveTitle(userRequestText(text), maxLength);
+}
+
+function userRequestText(text) {
   const lines = String(text || "").split(/\r?\n/);
   const requestMarker = lines.findIndex((line) => line.trim() === "## My request for Codex:");
-  if (requestMarker >= 0) return deriveTitle(lines.slice(requestMarker + 1).join("\n"), maxLength);
-  return deriveTitle(text, maxLength);
+  return requestMarker >= 0 ? lines.slice(requestMarker + 1).join("\n") : String(text || "");
 }
 
 function parsedRolloutFilename(file) {
@@ -3764,11 +3768,25 @@ function deriveTitle(text, maxLength = 96) {
 
 function resolveDisplayTitle(meta, indexedThreadName) {
   const indexedTitle = deriveTitle(indexedThreadName, 120);
-  const firstDirectTitle = deriveUserDisplayTitle(meta.firstUserText, 120);
+  const request = userRequestText(meta.firstUserText);
+  const firstDirectTitle = deriveTitle(request, 120);
+  // Word and PDF hide local link targets in a title taken from a message.
+  const documentTitle = deriveDocumentTitle(request, (text) => deriveTitle(text, 120));
   const indexedTitleStatus = validateIndexedTitle(indexedTitle, firstDirectTitle, meta.eventAnalysis?.nonDirectTitleCandidates || []);
-  if (indexedTitle && indexedTitleStatus === "ACCEPTED") return { displayTitle: indexedTitle, indexedTitleStatus, source: "session_index" };
-  if (firstDirectTitle) return { displayTitle: firstDirectTitle, indexedTitleStatus, source: "direct_user_message" };
-  return { displayTitle: neutralSessionTitle(meta), indexedTitleStatus, source: meta.sessionKind === SESSION_KIND.SUBAGENT ? "neutral_subagent" : "neutral_no_user" };
+  if (indexedTitle && indexedTitleStatus === "ACCEPTED") {
+    const isFromRequest = indexedTitle === firstDirectTitle || isRequestExcerpt(indexedTitle, request);
+    return { displayTitle: indexedTitle, documentTitle: isFromRequest ? documentTitle : indexedTitle, indexedTitleStatus, source: "session_index" };
+  }
+  if (firstDirectTitle) return { displayTitle: firstDirectTitle, documentTitle, indexedTitleStatus, source: "direct_user_message" };
+  const neutralTitle = neutralSessionTitle(meta);
+  return { displayTitle: neutralTitle, documentTitle: neutralTitle, indexedTitleStatus, source: meta.sessionKind === SESSION_KIND.SUBAGENT ? "neutral_subagent" : "neutral_no_user" };
+}
+
+// An index title that repeats the start of the request up to a link target was
+// taken from it, not chosen by the user.
+function isRequestExcerpt(indexedTitle, request) {
+  const excerpt = normalizeTitleForCompare(indexedTitle.replace(/(?:…|\.{3})$/u, ""));
+  return excerpt.includes("](") && normalizeTitleForCompare(request.slice(0, MAX_TITLE_SOURCE_LENGTH)).startsWith(excerpt);
 }
 
 function validateIndexedTitle(indexedTitle, firstDirectTitle, nonDirectTitleCandidates = []) {
