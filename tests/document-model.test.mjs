@@ -203,6 +203,173 @@ test("document model matches link labels around escapes, code and unmatched brac
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
+test("document model ends a link target at its matching parenthesis", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 5,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const cases = [
+    ["[Java](https://de.wikipedia.org/wiki/Java_(Programmiersprache)) end",
+      [["link", "Java", "https://de.wikipedia.org/wiki/Java_(Programmiersprache)"], ["text", " end"]]],
+    ["[x](https://example.invalid/a_(b_(c))_d) and [y](https://example.invalid/y)",
+      [["link", "x", "https://example.invalid/a_(b_(c))_d"], ["text", " and "], ["link", "y", "https://example.invalid/y"]]],
+    ["[a](https://example.invalid/a)) x",
+      [["link", "a", "https://example.invalid/a"], ["text", ") x"]]],
+    ["[a](https://a.example.invalid/ [b](https://example.invalid/b)",
+      [["text", "[a](https://a.example.invalid/ "], ["link", "b", "https://example.invalid/b"]]],
+    ["[a](https://a.example.invalid/ [b](https://example.invalid/b) [c](https://example.invalid/c)",
+      [["text", "[a](https://a.example.invalid/ "], ["link", "b", "https://example.invalid/b"], ["text", " "], ["link", "c", "https://example.invalid/c"]]],
+    ["see [a](https://example.invalid/",
+      [["text", "see [a](https://example.invalid/"]]],
+    [String.raw`[notes](C:\Demo\notes (draft).docx) end`,
+      [["link", "notes", "file-link"], ["text", " end"]]],
+    ["[a](https://example.invalid/(x\n) [b](https://example.invalid/b)",
+      [["text", "[a](https://example.invalid/(x\n) "], ["link", "b", "https://example.invalid/b"]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
+test("document model keeps an unclosed link target from swallowing later links", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 6,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const cases = [
+    ["Quellen (siehe [A](https://a.invalid/ und [B](https://b.invalid/) sowie [C](https://c.invalid/)).",
+      [["text", "Quellen (siehe [A](https://a.invalid/ und "], ["link", "B", "https://b.invalid/"], ["text", " sowie "], ["link", "C", "https://c.invalid/"], ["text", ")."]]],
+    ["Siehe ([A](https://a.invalid/ oder [B](https://b.invalid/)).",
+      [["text", "Siehe ([A](https://a.invalid/ oder "], ["link", "B", "https://b.invalid/"], ["text", ")."]]],
+    ["[A](https://a.invalid/ dann [Option b) Start](https://b.invalid/) danach",
+      [["text", "[A](https://a.invalid/ dann "], ["link", "Option b) Start", "https://b.invalid/"], ["text", " danach"]]],
+    ["[A](https://a.invalid/ dann [Use `)`](https://b.invalid/) danach",
+      [["text", "[A](https://a.invalid/ dann "], ["link", "Use `)`", "https://b.invalid/"], ["text", " danach"]]],
+    ["Quellen (siehe [A](https://a.invalid/) und [B](https://b.invalid/) sowie [C](https://c.invalid/)).",
+      [["text", "Quellen (siehe "], ["link", "A", "https://a.invalid/"], ["text", " und "], ["link", "B", "https://b.invalid/"], ["text", " sowie "], ["link", "C", "https://c.invalid/"], ["text", ")."]]],
+    ["[Java](https://de.wikipedia.org/wiki/Java_(Programmiersprache))",
+      [["link", "Java", "https://de.wikipedia.org/wiki/Java_(Programmiersprache)"]]],
+    ["[x](https://example.invalid/a_(b_(c))_d?x=1&y=two#sec_(d))",
+      [["link", "x", "https://example.invalid/a_(b_(c))_d?x=1&y=two#sec_(d)"]]],
+    [String.raw`[notes](C:\Demo\notes (draft).docx)`, [["link", "notes", "file-link"]]],
+    [String.raw`[notes](C:\Demo\(1).docx)`, [["link", "notes", "file-link"]]],
+    [String.raw`[my notes](C:\My Docs\notes (draft) v2.docx) end`, [["link", "my notes", "file-link"], ["text", " end"]]],
+    ["[Docs \\[draft](https://a.invalid/(x)) and [Use `)`](https://b.invalid/)",
+      [["link", String.raw`Docs \[draft`, "https://a.invalid/(x)"], ["text", " and "], ["link", "Use `)`", "https://b.invalid/"]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
+test("document model keeps local targets with brackets blocked and web targets with brackets whole", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 8,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.blocked ? inline.reason : inline.target]
+    : ["text", inline.text]);
+  const blocked = [
+    [String.raw`C:\My Docs\notes [draft].docx`, "file-link"],
+    [String.raw`C:\My Docs\notes[draft].docx`, "file-link"],
+    ["/home/demo/My Docs/[x].docx", "file-link"],
+    [String.raw`C:\My Docs\[x].docx`, "file-link"],
+    [String.raw`C:\Demo\(1).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes (draft) v2.docx`, "file-link"],
+    [String.raw`C:\My Docs\notes [draft] (2).docx`, "file-link"],
+    [String.raw`\\server\My Share\notes [draft] (2).docx`, "network-path"],
+    ["//server/My Share/notes [draft].docx", "network-path"],
+    ["file:///C:/My Docs/notes [draft] (2).docx", "file-link"],
+  ];
+  for (const [target, reason] of blocked) {
+    const text = `see [notes](${target}) end`;
+    assert.deepEqual(inlinesOf(text), [["text", "see "], ["link", "notes", reason], ["text", " end"]], text);
+  }
+  const web = [
+    ["https://example.invalid/?filter[name]=a", "https://example.invalid/?filter[name]=a"],
+    ["https://[2001:db8::1]/docs", "https://[2001:db8::1]/docs"],
+  ];
+  for (const [target, href] of web) {
+    for (const [before, after] of [["", ""], [" ", ""], ["", " "], [" ", " "], ["\t", "\t"]]) {
+      const text = `[web](${before}${target}${after}) end`;
+      assert.deepEqual(inlinesOf(text), [["link", "web", href], ["text", " end"]], JSON.stringify(text));
+    }
+  }
+});
+
+test("document model keeps targets whole when a file name looks like a link label", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 9,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.target, inline.reason]
+    : ["text", inline.text]);
+  const local = [
+    [String.raw`C:\My Docs\Plan [final](1).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes [draft](2).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes[draft](2).docx`, "file-link"],
+    [String.raw`C:\My Docs\[x](1).docx`, "file-link"],
+    ["/home/demo/My Docs/[x](1).docx", "file-link"],
+    ["/home/demo/My Docs/Plan [final](1).docx", "file-link"],
+    [String.raw`\\server\My Share\notes [draft](2).docx`, "network-path"],
+    ["//server/My Share/notes [draft](2).docx", "network-path"],
+    ["file:///C:/My Docs/notes [draft](2).docx", "file-link"],
+  ];
+  const web = [
+    "https://example.invalid/Report[DE](1).pdf",
+    "https://example.invalid/Report[final](2).docx",
+    "https://example.invalid/a_[x](b_(c)).pdf",
+  ];
+  const cases = [
+    ...local.flatMap(([target, reason]) => [["", ""], [" ", " "]].map(([before, after]) =>
+      [`[notes](${before}${target}${after})`, [["link", "notes", "", reason]]])),
+    ...web.flatMap(target => [["", ""], [" ", ""], ["", " "], [" ", " "], ["\t", "\t"], ["   ", ""]].map(([before, after]) =>
+      [`[Bericht](${before}${target}${after})`, [["link", "Bericht", target, ""]]])),
+    ["[Bericht]( https://example.invalid/Report[DE](1).pdf ) und [B](https://b.invalid/)",
+      [["link", "Bericht", "https://example.invalid/Report[DE](1).pdf", ""], ["text", " und "], ["link", "B", "https://b.invalid/", ""]]],
+    [String.raw`[notes](C:\My Docs\Plan [final](1).docx) und [B](https://b.invalid/)`,
+      [["link", "notes", "", "file-link"], ["text", " und "], ["link", "B", "https://b.invalid/", ""]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen und [B](https://b.invalid/)).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen und `], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen und [B]( https://b.invalid/ )).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen und `], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen (1) [x](2) und [B](https://b.invalid/)).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen (1) `], ["link", "x", "", "invalid-link"], ["text", " und "], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    ["Siehe ([A]( https://a.invalid/ und [B](https://b.invalid/)).",
+      [["text", "Siehe ([A]( https://a.invalid/ und "], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    ["Siehe ([A](https://a.invalid/ und [B](docs/b.md)).",
+      [["text", "Siehe ([A](https://a.invalid/ und "], ["link", "B", "", "invalid-link"], ["text", ")."]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, JSON.stringify(text));
+});
+
+test("document model never continues a link target across a line break", () => {
+  for (const lineBreak of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
+    for (const source of [`[A](https://a.invalid/start${lineBreak}Ende) [B](https://b.invalid/)`, `[A](https://a.invalid/start${lineBreak}) [B](https://b.invalid/)`]) {
+      const inlines = createDocumentMessage({
+        sessionId: "11111111-1111-7111-8111-111111111111",
+        recordOrdinal: 7,
+        role: DOCUMENT_ROLE.USER,
+        text: source,
+      }).blocks.flatMap(block => block.inlines);
+      const name = JSON.stringify(source);
+      assert.deepEqual(inlines.filter(inline => inline.kind === "link").map(inline => [inline.label, inline.target, inline.blocked]), [["B", "https://b.invalid/", false]], name);
+      const shown = inlines.map(inline => inline.kind === "link" ? "" : inline.text).join("");
+      assert.ok(shown.startsWith("[A](https://a.invalid/start"), name);
+      assert.ok(shown.endsWith(") "), name);
+      assert.ok(!shown.includes("blocked"), name);
+    }
+  }
+});
+
 test("document model rejects ambiguous origins and unknown roles", () => {
   assert.throws(() => createSessionDocumentHeader({}), /session ID is required/);
   assert.throws(() => createDocumentMessage({ sessionId: "session", recordOrdinal: 0, role: DOCUMENT_ROLE.USER }), /positive integer/);
