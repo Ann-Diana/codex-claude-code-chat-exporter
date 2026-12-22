@@ -303,6 +303,54 @@ test("document model keeps local targets with brackets blocked and web targets w
   }
 });
 
+test("document model keeps targets whole when a file name looks like a link label", () => {
+  const inlinesOf = text => createDocumentMessage({
+    sessionId: "11111111-1111-7111-8111-111111111111",
+    recordOrdinal: 9,
+    role: DOCUMENT_ROLE.USER,
+    text,
+  }).blocks.flatMap(block => block.inlines).map(inline => inline.kind === "link"
+    ? ["link", inline.label, inline.target, inline.reason]
+    : ["text", inline.text]);
+  const local = [
+    [String.raw`C:\My Docs\Plan [final](1).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes [draft](2).docx`, "file-link"],
+    [String.raw`C:\My Docs\notes[draft](2).docx`, "file-link"],
+    [String.raw`C:\My Docs\[x](1).docx`, "file-link"],
+    ["/home/demo/My Docs/[x](1).docx", "file-link"],
+    ["/home/demo/My Docs/Plan [final](1).docx", "file-link"],
+    [String.raw`\\server\My Share\notes [draft](2).docx`, "network-path"],
+    ["//server/My Share/notes [draft](2).docx", "network-path"],
+    ["file:///C:/My Docs/notes [draft](2).docx", "file-link"],
+  ];
+  const web = [
+    "https://example.invalid/Report[DE](1).pdf",
+    "https://example.invalid/Report[final](2).docx",
+    "https://example.invalid/a_[x](b_(c)).pdf",
+  ];
+  const cases = [
+    ...local.flatMap(([target, reason]) => [["", ""], [" ", " "]].map(([before, after]) =>
+      [`[notes](${before}${target}${after})`, [["link", "notes", "", reason]]])),
+    ...web.flatMap(target => [["", ""], [" ", ""], ["", " "], [" ", " "], ["\t", "\t"], ["   ", ""]].map(([before, after]) =>
+      [`[Bericht](${before}${target}${after})`, [["link", "Bericht", target, ""]]])),
+    ["[Bericht]( https://example.invalid/Report[DE](1).pdf ) und [B](https://b.invalid/)",
+      [["link", "Bericht", "https://example.invalid/Report[DE](1).pdf", ""], ["text", " und "], ["link", "B", "https://b.invalid/", ""]]],
+    [String.raw`[notes](C:\My Docs\Plan [final](1).docx) und [B](https://b.invalid/)`,
+      [["link", "notes", "", "file-link"], ["text", " und "], ["link", "B", "https://b.invalid/", ""]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen und [B](https://b.invalid/)).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen und `], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen und [B]( https://b.invalid/ )).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen und `], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    [String.raw`Siehe ([A](C:\My Docs\offen (1) [x](2) und [B](https://b.invalid/)).`,
+      [["text", String.raw`Siehe ([A](C:\My Docs\offen (1) `], ["link", "x", "", "invalid-link"], ["text", " und "], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    ["Siehe ([A]( https://a.invalid/ und [B](https://b.invalid/)).",
+      [["text", "Siehe ([A]( https://a.invalid/ und "], ["link", "B", "https://b.invalid/", ""], ["text", ")."]]],
+    ["Siehe ([A](https://a.invalid/ und [B](docs/b.md)).",
+      [["text", "Siehe ([A](https://a.invalid/ und "], ["link", "B", "", "invalid-link"], ["text", ")."]]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, JSON.stringify(text));
+});
+
 test("document model never continues a link target across a line break", () => {
   for (const lineBreak of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
     for (const source of [`[A](https://a.invalid/start${lineBreak}Ende) [B](https://b.invalid/)`, `[A](https://a.invalid/start${lineBreak}) [B](https://b.invalid/)`]) {
