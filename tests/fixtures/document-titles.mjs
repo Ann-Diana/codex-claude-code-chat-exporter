@@ -93,6 +93,16 @@ export const INDEX_TITLE_CASES = [
   { name: "two lines in one index title", prompt: "Please\ncheck [notes](/srv/Private Docs/a.md) today\nThanks", indexed: "Please check [notes](/srv/Private Docs/a.md)", title: "Please check notes" },
   { name: "heading", prompt: "# Check [notes](/srv/Private Docs/a.md) today", indexed: "# Check [notes](/srv/Private Docs/a.md)", title: "# Check notes" },
   { name: "chosen title with a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `My ${WEB_LINK}`, title: `My ${WEB_LINK}`, chosen: true },
+  ...[
+    { name: "web address in another case", prompt: "See [API](https://example.invalid/Plan_A) and [notes](/srv/Private Docs/a.md) today", indexed: "See [API](https://example.invalid/Plan_a) and [notes](/srv/Private Docs/a.md)" },
+    { name: "web address with another separator", prompt: "See [API](https://example.invalid/Plan_A) and [notes](/srv/Private Docs/a.md) today", indexed: "See [API](https://example.invalid/Plan A) and [notes](/srv/Private Docs/a.md)" },
+    { name: "file name in another case", prompt: "Check [notes](/srv/Private Docs/Plan_A.pdf) today", indexed: "Check [notes](/srv/Private Docs/plan_a.pdf)" },
+    { name: "file name with another separator", prompt: "Check [notes](/srv/Private Docs/Plan_A.pdf) today", indexed: "Check [notes](/srv/Private Docs/Plan A.pdf)" },
+    { name: "complete title with another file name", prompt: "Check [notes](/srv/Private Docs/Plan_A.pdf)", indexed: "Check [notes](/srv/Private Docs/Plan A.pdf)" },
+    { name: "text in another case", prompt: REQUEST, indexed: "check [notes](/srv/Private Docs/Plan.docx)" },
+  ].map((example) => ({ ...example, title: example.indexed, chosen: true })),
+  { name: "web address that differs after the title limit", prompt: `Check [notes](/srv/${"Private Docs/".repeat(9)}a.md) and [API](https://example.invalid/Plan_A)`, indexed: `Check [notes](/srv/${"Private Docs/".repeat(9)}a.md) and [API](https://example.invalid/Plan_a)`, title: `Check [notes](/srv/${"Private Docs/".repeat(9)}`.slice(0, 119).trimEnd() + "…", chosen: true },
+  { name: "web address after the title limit", prompt: `Check [notes](/srv/${"Private Docs/".repeat(9)}a.md) and [API](https://example.invalid/Plan_A) today`, indexed: `Check [notes](/srv/${"Private Docs/".repeat(9)}a.md) and [API](https://example.invalid/Plan_A)`, title: "Check notes and [API](https://example.invalid/Plan_A)" },
 ];
 
 // Rejects half of a surrogate pair and what the renderers show in its place.

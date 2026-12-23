@@ -3786,7 +3786,8 @@ function* readTitleLines(text) {
 }
 
 function resolveDisplayTitle(meta, indexedThreadName) {
-  const indexedTitle = deriveTitle(indexedThreadName, 120);
+  const indexedLine = deriveTitle(indexedThreadName, Infinity);
+  const indexedTitle = shortenTitle(indexedLine, 120);
   const message = String(meta.firstUserText || "").replace(/\r\n/g, "\n");
   const request = userRequestText(message);
   const firstDirectTitle = deriveTitle(request, 120);
@@ -3794,7 +3795,7 @@ function resolveDisplayTitle(meta, indexedThreadName) {
   const documentTitle = deriveDocumentTitle(request, (text) => shortenTitle(text, 120), findTitleLine(request));
   const indexedTitleStatus = validateIndexedTitle(indexedTitle, firstDirectTitle, meta.eventAnalysis?.nonDirectTitleCandidates || []);
   if (indexedTitle && indexedTitleStatus === "ACCEPTED") {
-    const indexedDocumentTitle = indexedTitle === firstDirectTitle ? documentTitle : hideIndexedTitleTargets(indexedTitle, message, request);
+    const indexedDocumentTitle = indexedTitle === firstDirectTitle && indexedLine === deriveTitle(request, Infinity) ? documentTitle : hideIndexedTitleTargets(indexedLine, message, request);
     return { displayTitle: indexedTitle, documentTitle: indexedDocumentTitle, indexedTitleStatus, source: "session_index" };
   }
   if (firstDirectTitle) return { displayTitle: firstDirectTitle, documentTitle, indexedTitleStatus, source: "direct_user_message" };
@@ -3805,12 +3806,13 @@ function resolveDisplayTitle(meta, indexedThreadName) {
 // An index title that repeats the title line of the message, or a line skipped
 // before it, was taken from there, not chosen by the user. It changes only if it
 // holds a link target that the message text hides. If it ends inside such a
-// target, the rest of the line completes it.
-function hideIndexedTitleTargets(indexedTitle, message, request) {
+// target, the rest of the line completes it. `indexedLine` is the index title
+// before the title limit cuts it, so that a difference after the cut counts too.
+function hideIndexedTitleTargets(indexedLine, message, request) {
+  const indexedTitle = shortenTitle(indexedLine, 120);
   if (!indexedTitle.includes("](")) return indexedTitle;
-  // The title limit can cut "..." itself, which leaves ".…" or "..…".
-  const cutMark = indexedTitle.match(/\s*(?:\.{0,2}…|\.{3})$/u)?.[0] || "";
-  const excerpt = indexedTitle.slice(0, indexedTitle.length - cutMark.length);
+  const cutMark = indexedLine.match(/\s*(?:…|\.{3})$/u)?.[0] || "";
+  const excerpt = indexedLine.slice(0, indexedLine.length - cutMark.length);
   for (const text of [request, message]) {
     for (const line of readTitleLines(text)) {
       const range = matchTitleExcerpt(excerpt, text, line.start);
@@ -3826,8 +3828,9 @@ function hideIndexedTitleTargets(indexedTitle, message, request) {
   return indexedTitle;
 }
 
-// Finds the part of `text` from `start` on that an index title repeats. Like
-// normalizeTitleForCompare, it ignores heading marks, case and white space.
+// Finds the part of `text` from `start` on that an index title repeats. Only a
+// heading mark and the amount of white space can differ. Case and "_" count,
+// because they can tell two addresses or file names apart.
 function matchTitleExcerpt(excerpt, text, start) {
   const textStart = titleTextStart(text, start);
   let end = textStart;
@@ -3848,10 +3851,10 @@ function titleTextStart(text, start) {
 }
 
 function readTitleCharacter(text, index) {
-  const space = /[\s<>_]+/uy;
+  const space = /\s+/uy;
   space.lastIndex = index;
   const match = space.exec(text);
-  return match ? { value: " ", end: space.lastIndex } : { value: text.charAt(index).toLowerCase(), end: index + 1 };
+  return match ? { value: " ", end: space.lastIndex } : { value: text.charAt(index), end: index + 1 };
 }
 
 function validateIndexedTitle(indexedTitle, firstDirectTitle, nonDirectTitleCandidates = []) {
