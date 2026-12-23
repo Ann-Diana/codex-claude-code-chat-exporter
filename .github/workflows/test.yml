@@ -1,7 +1,10 @@
 name: Test
 
+# Pull requests are tested before the merge, main after it. A push to a branch
+# with an open pull request would otherwise run every job twice.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
