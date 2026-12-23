@@ -11,10 +11,14 @@ import {
   DOCUMENT_BLOCK_KIND,
   DOCUMENT_ROLE,
   MAX_DOCUMENT_LINK_TARGET_LENGTH,
+  MAX_TITLE_SOURCE_LENGTH,
   classifyLinkTarget,
   createDocumentMessage,
   createSessionDocumentHeader,
+  deriveDocumentTitle,
+  shortenTitle,
 } from "../lib/document-model.mjs";
+import { DOCUMENT_TITLE_CASES, LOCAL_TARGET_MARKERS, unicodeTitleCases } from "./fixtures/document-titles.mjs";
 
 test("reading text extraction never coerces invalid fields of known text content types", () => {
   const invalidValues = [42, true, false, null, { private_marker: "OBJECT_MUST_NOT_RENDER" }, {}, ["ARRAY_MUST_NOT_RENDER"], []];
@@ -513,4 +517,31 @@ test("document model separates Unicode bullets, tracks announcements, nesting, a
   const afterCode = message.blocks.find((block) => block.kind === DOCUMENT_BLOCK_KIND.PARAGRAPH
     && block.inlines.some((inline) => inline.kind === "text" && inline.text.startsWith("After code")));
   assert.equal(afterCode.inlines[0].text, "After code line one\nAfter code line two");
+});
+
+test("document titles hide the link targets that the message text hides", () => {
+  const shorten = (text) => {
+    const compact = text.replace(/\s+/gu, " ").trim();
+    return compact.length > 96 ? `${compact.slice(0, 95).trimEnd()}…` : compact;
+  };
+  const filler = "word ".repeat(MAX_TITLE_SOURCE_LENGTH);
+  const cases = [
+    ...DOCUMENT_TITLE_CASES,
+    { name: "label across lines", prompt: "See [my\nnotes](C:\\Private Docs\\a.md)", title: "See my notes" },
+    { name: "CRLF before links", prompt: "First\r\n\r\n# Heading\r\n1. [a](/srv/Private Docs/a.md)\r\n2. [b](/srv/Private Docs/b.md) end", title: "First # Heading 1. a 2. b end" },
+    { name: "backticks in separate paragraphs", prompt: "One ` tick\n\n[a](/srv/Private Docs/a.md)\n\nanother ` tick", title: "One ` tick a another ` tick" },
+    { name: "same text in code and as a link", prompt: "Use `[a](/x)` and [a](/x)", title: "Use `[a](/x)` and a" },
+    { name: "blank label", prompt: "[ ](C:\\Private Docs\\a.md)", title: "[local file not included]" },
+    { name: "web links only", prompt: "Read [a](https://example.invalid/a) and [b](https://example.invalid/b)", title: "Read [a](https://example.invalid/a) and [b](https://example.invalid/b)" },
+    { name: "target that is still open at the search limit", prompt: `Check [notes](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md) and more`, title: "Check notes…" },
+    { name: "local target after an open web address at the search limit", prompt: `[a](https://example.invalid/[b](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md)`, title: "a…" },
+    { name: "local link after a long message part", prompt: `[a](/srv/Private Docs/a.md) ${filler}`, title: shorten(`a ${filler}`) },
+    { name: "local link after more white space than is searched", prompt: `${" ".repeat(MAX_TITLE_SOURCE_LENGTH + 1)}[a](/srv/Private Docs/a.md)`, title: "…" },
+  ];
+  for (const { name, prompt, title } of unicodeTitleCases(96)) assert.equal(deriveDocumentTitle(prompt, (text) => shortenTitle(text, 96)), title, name);
+  for (const { name, prompt, title } of cases) {
+    const actual = deriveDocumentTitle(prompt, shorten);
+    assert.equal(actual, title, name);
+    for (const marker of LOCAL_TARGET_MARKERS) assert.ok(!actual.includes(marker), name);
+  }
 });

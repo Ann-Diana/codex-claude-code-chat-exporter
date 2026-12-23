@@ -30,6 +30,9 @@ import {
   DOCUMENT_ROLE,
   createDocumentMessage,
   createSessionDocumentHeader,
+  deriveDocumentTitle,
+  readTitleText,
+  shortenTitle,
 } from "../lib/document-model.mjs";
 import {
   buildDeterministicDocx,
@@ -2518,15 +2521,13 @@ async function processExportTask(task, titleIndex, profiler, context, sourceProt
     if (meta.id !== (parsedMeta.id || "")) throw new ExportError("SOURCE_SNAPSHOT_MISMATCH", `Parsed session ID differs from scanned source: ${sourceOriginalFilename}`);
     const indexed = parsedMeta.id ? (titleIndex.get(parsedMeta.id) || {}) : {};
     const titleResolution = resolveDisplayTitle({ ...parsedMeta, id: meta.id && sessionKey }, indexed.threadName);
-    const readableTitle = context.exportProfile === EXPORT_PROFILE.READABLE
-      ? normalizeReadableMessageText(titleResolution.displayTitle, { role: "USER" })
-      : titleResolution.displayTitle;
-    const displayTitle = redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
+    const displayTitle = presentTitle(titleResolution.displayTitle, context);
     renderMeta = {
       ...parsedMeta,
       sessionKey,
       recordedSessionId,
       displayTitle,
+      documentTitle: presentTitle(titleResolution.documentTitle, context),
       file: parsePath,
       indexedTitleStatus: titleResolution.indexedTitleStatus,
       sourceRootPath: meta.sourceRootPath,
@@ -2936,7 +2937,6 @@ function createArchiveCoverage(rows, context) {
 }
 
 async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseName, context) {
-  const { redactMarkdown } = context;
   const parseStart = performance.now();
   const meta = await readSessionMeta(entry.file, {
     collectAttachmentMetrics: Boolean(profiler),
@@ -2950,10 +2950,7 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
   profiler?.recordSession(meta, profilePhaseName, parseMs, meta.fileSize, 0);
   const indexed = meta.id ? (titleIndex.get(meta.id) || {}) : {};
   const titleResolution = resolveDisplayTitle(meta, indexed.threadName);
-  const readableTitle = context.exportProfile === EXPORT_PROFILE.READABLE
-    ? normalizeReadableMessageText(titleResolution.displayTitle, { role: "USER" })
-    : titleResolution.displayTitle;
-  const title = redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
+  const title = presentTitle(titleResolution.displayTitle, context);
   return {
     ...meta,
     title,
@@ -2965,6 +2962,11 @@ async function readAndEnrichSession(entry, titleIndex, profiler, profilePhaseNam
     sourceRootPath: entry.sourceRootPath,
     storage: entry.storage,
   };
+}
+
+function presentTitle(title, { exportProfile, redactMarkdown }) {
+  const readableTitle = exportProfile === EXPORT_PROFILE.READABLE ? normalizeReadableMessageText(title, { role: "USER" }) : title;
+  return redactMarkdown ? redactSecrets(readableTitle) : readableTitle;
 }
 
 // The first session_meta that names an ID decides, even if an earlier one has
@@ -3639,10 +3641,13 @@ function classifyRuntimeContextTypes(text) {
 }
 
 function deriveUserDisplayTitle(text, maxLength = 96) {
+  return deriveTitle(userRequestText(text), maxLength);
+}
+
+function userRequestText(text) {
   const lines = String(text || "").split(/\r?\n/);
   const requestMarker = lines.findIndex((line) => line.trim() === "## My request for Codex:");
-  if (requestMarker >= 0) return deriveTitle(lines.slice(requestMarker + 1).join("\n"), maxLength);
-  return deriveTitle(text, maxLength);
+  return requestMarker >= 0 ? lines.slice(requestMarker + 1).join("\n") : String(text || "");
 }
 
 function parsedRolloutFilename(file) {
@@ -3752,23 +3757,104 @@ function portableBasename(value) {
 }
 
 function deriveTitle(text, maxLength = 96) {
-  const lines = String(text || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const candidate = lines.find((line) => !/^<[^>]+>$/.test(line) && !/^\[.*\]$/.test(line)) || lines[0] || "";
-  const compact = candidate.replace(/\s+/g, " ");
-  if (compact.length <= maxLength) return compact;
-  return `${compact.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+  const value = String(text || "");
+  const { start, end } = findTitleLine(value);
+  return shortenTitle(value.slice(start, end), maxLength);
+}
+
+// The line that gives a text its title: the first one that is not only a tag or
+// a label in brackets, or else the first one that is not blank.
+function findTitleLine(text) {
+  let firstLine = null;
+  for (const line of readTitleLines(text)) {
+    if (!line.isSkipped) return line;
+    firstLine ??= line;
+  }
+  return firstLine || { start: 0, end: 0 };
+}
+
+// Lists the lines that are not blank, up to the one that gives the title.
+function* readTitleLines(text) {
+  for (const match of text.matchAll(/[^\n]+/gu)) {
+    const line = match[0].trim();
+    if (!line) continue;
+    const start = match.index + match[0].indexOf(line);
+    const isSkipped = /^<[^>]+>$/.test(line) || /^\[.*\]$/.test(line);
+    yield { start, end: start + line.length, isSkipped };
+    if (!isSkipped) return;
+  }
 }
 
 function resolveDisplayTitle(meta, indexedThreadName) {
-  const indexedTitle = deriveTitle(indexedThreadName, 120);
-  const firstDirectTitle = deriveUserDisplayTitle(meta.firstUserText, 120);
+  const indexedLine = deriveTitle(indexedThreadName, Infinity);
+  const indexedTitle = shortenTitle(indexedLine, 120);
+  const message = String(meta.firstUserText || "").replace(/\r\n/g, "\n");
+  const request = userRequestText(message);
+  const firstDirectTitle = deriveTitle(request, 120);
+  // Word and PDF hide local link targets in a title taken from a message.
+  const documentTitle = deriveDocumentTitle(request, (text) => shortenTitle(text, 120), findTitleLine(request));
   const indexedTitleStatus = validateIndexedTitle(indexedTitle, firstDirectTitle, meta.eventAnalysis?.nonDirectTitleCandidates || []);
-  if (indexedTitle && indexedTitleStatus === "ACCEPTED") return { displayTitle: indexedTitle, indexedTitleStatus, source: "session_index" };
-  if (firstDirectTitle) return { displayTitle: firstDirectTitle, indexedTitleStatus, source: "direct_user_message" };
-  return { displayTitle: neutralSessionTitle(meta), indexedTitleStatus, source: meta.sessionKind === SESSION_KIND.SUBAGENT ? "neutral_subagent" : "neutral_no_user" };
+  if (indexedTitle && indexedTitleStatus === "ACCEPTED") {
+    const indexedDocumentTitle = indexedTitle === firstDirectTitle && indexedLine === deriveTitle(request, Infinity) ? documentTitle : hideIndexedTitleTargets(indexedLine, message, request);
+    return { displayTitle: indexedTitle, documentTitle: indexedDocumentTitle, indexedTitleStatus, source: "session_index" };
+  }
+  if (firstDirectTitle) return { displayTitle: firstDirectTitle, documentTitle, indexedTitleStatus, source: "direct_user_message" };
+  const neutralTitle = neutralSessionTitle(meta);
+  return { displayTitle: neutralTitle, documentTitle: neutralTitle, indexedTitleStatus, source: meta.sessionKind === SESSION_KIND.SUBAGENT ? "neutral_subagent" : "neutral_no_user" };
+}
+
+// An index title that repeats the title line of the message, or a line skipped
+// before it, was taken from there, not chosen by the user. It changes only if it
+// holds a link target that the message text hides. If it ends inside such a
+// target, the rest of the line completes it. `indexedLine` is the index title
+// before the title limit cuts it, so that a difference after the cut counts too.
+function hideIndexedTitleTargets(indexedLine, message, request) {
+  const indexedTitle = shortenTitle(indexedLine, 120);
+  if (!indexedTitle.includes("](")) return indexedTitle;
+  const cutMark = indexedLine.match(/\s*(?:…|\.{3})$/u)?.[0] || "";
+  const excerpt = indexedLine.slice(0, indexedLine.length - cutMark.length);
+  for (const text of [request, message]) {
+    for (const line of readTitleLines(text)) {
+      const range = matchTitleExcerpt(excerpt, text, line.start);
+      if (!range) continue;
+      const shown = readTitleText(text, range);
+      if (!shown.hidesTarget) return indexedTitle;
+      const prefix = excerpt.slice(0, titleTextStart(excerpt, 0));
+      if (!shown.endsInTarget) return shortenTitle(prefix + shown.text + cutMark, 120);
+      const lineEnd = text.indexOf("\n", range.end);
+      return shortenTitle(prefix + readTitleText(text, { start: range.start, end: lineEnd < 0 ? text.length : lineEnd }).text, 120);
+    }
+  }
+  return indexedTitle;
+}
+
+// Finds the part of `text` from `start` on that an index title repeats. Only a
+// heading mark and the amount of white space can differ. Case and "_" count,
+// because they can tell two addresses or file names apart.
+function matchTitleExcerpt(excerpt, text, start) {
+  const textStart = titleTextStart(text, start);
+  let end = textStart;
+  for (let index = titleTextStart(excerpt, 0); index < excerpt.length;) {
+    const expected = readTitleCharacter(excerpt, index);
+    const actual = readTitleCharacter(text, end);
+    if (expected.value !== actual.value) return null;
+    index = expected.end;
+    end = actual.end;
+  }
+  return { start: textStart, end };
+}
+
+function titleTextStart(text, start) {
+  const heading = /\s*(?:#+\s*)?/uy;
+  heading.lastIndex = start;
+  return start + heading.exec(text)[0].length;
+}
+
+function readTitleCharacter(text, index) {
+  const space = /\s+/uy;
+  space.lastIndex = index;
+  const match = space.exec(text);
+  return match ? { value: " ", end: space.lastIndex } : { value: text.charAt(index), end: index + 1 };
 }
 
 function validateIndexedTitle(indexedTitle, firstDirectTitle, nonDirectTitleCandidates = []) {
