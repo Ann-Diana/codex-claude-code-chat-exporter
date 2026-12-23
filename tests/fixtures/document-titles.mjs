@@ -7,6 +7,8 @@ import path from "node:path";
 import JSZip from "jszip";
 import xmlJs from "xml-js";
 
+import { MAX_TITLE_SOURCE_LENGTH } from "../../lib/document-model.mjs";
+
 export const LOCAL_TARGET_MARKERS = ["SecretShare", "Private Docs", "Private%20Docs"];
 
 const LONG_FOLDER = "Private Docs/".repeat(40);
@@ -25,6 +27,78 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "link in a list item", prompt: "- [first](/srv/Private Docs/one.md)", title: "- first" },
   { name: "message without a link", prompt: "Compare C:\\Projects\\a.md with [draft] (see below)", title: "Compare C:\\Projects\\a.md with [draft] (see below)" },
 ];
+
+// Characters around the places where a title of `limit` UTF-16 units is cut and
+// where the searched part of a message ends. `recorded` is the title that all
+// other output keeps, if it is not the start of the message.
+export function unicodeTitleCases(limit) {
+  const link = "[a](/test) ";
+  const cases = [];
+  for (const [name, character] of [["emoji", "\u{1F600}"], ["musical symbol", "\u{1D11E}"]]) {
+    const count = limit - 4;
+    const searched = (length) => `[a](/${"Private Docs/".repeat(1300)}`.slice(0, length - 2) + ") ";
+    cases.push(
+      { name: `${name} across the title limit`, prompt: `${link}${"A".repeat(count)}${character} end`, title: `a ${"A".repeat(count)}…` },
+      { name: `${name} one unit before the title limit`, prompt: `${link}${"A".repeat(count - 1)}${character} end`, title: `a ${"A".repeat(count - 1)}${character}…` },
+      { name: `${name} one unit after the title limit`, prompt: `${link}${"A".repeat(count + 1)}${character} end`, title: `a ${"A".repeat(count + 1)}…` },
+      { name: `${name} that ends at the title limit`, prompt: `${link}${"A".repeat(count)}${character}`, title: `a ${"A".repeat(count)}${character}` },
+      { name: `${name} across the title limit without a link`, prompt: `${"A".repeat(limit - 2)}${character} end`, title: `${"A".repeat(limit - 2)}…`, recorded: `${"A".repeat(limit - 2)}…` },
+      { name: `${name} across the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 1)}${character} end`, title: "a" },
+      { name: `${name} one unit before the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 2)}${character} end`, title: `a ${character}` },
+      { name: `${name} one unit after the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH)}${character} end`, title: "a" },
+    );
+  }
+  for (const character of ["A", "ä"]) {
+    cases.push({ name: `only ${character}`, prompt: `${link}${character.repeat(limit)} end`, title: `a ${character.repeat(limit - 3)}…` });
+  }
+  return cases;
+}
+
+const REQUEST = "Check [notes](/srv/Private Docs/Plan.docx) today";
+const CUT_REQUEST = "Check [notes](/srv/Private Docs/Pl";
+const WEB_LINK = "[API](https://example.invalid/)";
+
+// Titles in the Codex session index next to the first message. `chosen` marks a
+// title that the user gave, so it stays as it is.
+export const INDEX_TITLE_CASES = [
+  { name: "label line before the request", prompt: `[Plan]\n${REQUEST}`, indexed: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "several technical and blank lines", prompt: `\n[Plan]\n\n[Phase 2]\n  \n<step>\n${REQUEST}`, indexed: `${CUT_REQUEST}...`, title: "Check notes today" },
+  { name: "CRLF line breaks", prompt: `[Plan]\r\n\r\n${REQUEST}\r\nThanks`, indexed: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "tag line before the request", prompt: `<task kind="review">\n${REQUEST}`, indexed: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "request marker and label line", prompt: `# Files mentioned by the user:\n\n## My request for Codex:\n[Plan]\n${REQUEST}`, indexed: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "target cut without a mark", prompt: `[Plan]\n${REQUEST}`, indexed: CUT_REQUEST, title: "Check notes today" },
+  { name: "cut right after the opening parenthesis", prompt: `[Plan]\n${REQUEST}`, indexed: "Check [notes](…", title: "Check notes today" },
+  { name: "index title with the label line", prompt: `[Plan]\n${REQUEST}`, indexed: `[Plan]\n${CUT_REQUEST}…`, recorded: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "index title with all lines in one", prompt: `[Plan]\n${REQUEST}`, indexed: `[Plan] ${CUT_REQUEST}…`, title: "[Plan] Check notes today" },
+  { name: "index title with the request marker in one line", prompt: `# Files\n\n## My request for Codex:\n${REQUEST}`, indexed: `# Files ## My request for Codex: ${CUT_REQUEST}…`, title: "# Files ## My request for Codex: Check notes today" },
+  { name: "index title from a skipped line", prompt: "[Plan]\n[notes](/srv/Private Docs/a.md) today [urgent]\nThanks", indexed: "[notes](/srv/Private Docs/a…", title: "notes today [urgent]" },
+  { name: "index title from before the request marker", prompt: `[Plan]\n${REQUEST}\n\n## My request for Codex:\nThanks`, indexed: `${CUT_REQUEST}…`, title: "Check notes today" },
+  { name: "cut mark across the title limit", prompt: `Check [notes](/srv/Private Docs/${"part ".repeat(17)}one.docx) today`, indexed: `Check [notes](/srv/Private Docs/${"part ".repeat(17)}o...`, recorded: `Check [notes](/srv/Private Docs/${"part ".repeat(17)}o.…`, title: "Check notes today" },
+  { name: "complete index title", prompt: `[Plan]\n${REQUEST}`, indexed: REQUEST, title: "Check notes today" },
+  { name: "no index title", prompt: `[Plan]\n${REQUEST}`, recorded: REQUEST, title: "Check notes today" },
+  { name: "chosen title with a label line", prompt: `[Plan]\n${REQUEST}`, indexed: "Read [notes](/srv/Private Docs/Pl…", title: "Read [notes](/srv/Private Docs/Pl…", chosen: true },
+  { name: "label that looks like a technical line", prompt: "[[Plan]](/srv/Private Docs/a.md)\nMore", recorded: "[[Plan]](/srv/Private Docs/a.md)", title: "[Plan]" },
+  { name: "label that starts on a technical line", prompt: "[[my]\nnotes](/srv/Private Docs/a.md) today", recorded: "notes](/srv/Private Docs/a.md) today", title: "notes today" },
+  { name: "web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK}`, title: `See ${WEB_LINK}` },
+  { name: "cut after a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK} and…`, title: `See ${WEB_LINK} and…` },
+  { name: "cut inside a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: "See [API](https://example.inv…", title: "See [API](https://example.inv…" },
+  { name: "several web links", prompt: `See ${WEB_LINK}, [b](https://example.invalid/b) and then the internal plan`, indexed: `See ${WEB_LINK}, [b](https://example.invalid/b)...`, title: `See ${WEB_LINK}, [b](https://example.invalid/b)...` },
+  { name: "shortened plain text", prompt: "Improve the parser and then the internal plan", indexed: "Improve the parser", title: "Improve the parser" },
+  { name: "link in a code span", prompt: "Use `[a](/srv/example/a.md)` and then the internal plan", indexed: "Use `[a](/srv/example/a.md)`", title: "Use `[a](/srv/example/a.md)`" },
+  { name: "cut inside a code span", prompt: "Use `[a](/srv/example/a.md) and more` for the internal plan", indexed: "Use `[a](/srv/example/a.md) and…", title: "Use `[a](/srv/example/a.md) and…" },
+  { name: "local and web link", prompt: `Compare [a](/srv/Private Docs/a.md) with ${WEB_LINK} and then the internal plan`, indexed: `Compare [a](/srv/Private Docs/a.md) with ${WEB_LINK}`, title: `Compare a with ${WEB_LINK}` },
+  { name: "cut after a local and a web link", prompt: `Compare [a](/srv/Private Docs/a.md) with ${WEB_LINK} and then the internal plan`, indexed: `Compare [a](/srv/Private Docs/a.md) with ${WEB_LINK} and…`, title: `Compare a with ${WEB_LINK} and…` },
+  { name: "web link before a local link that the title leaves out", prompt: `See ${WEB_LINK} and [notes](/srv/Private Docs/a.md)`, indexed: `See ${WEB_LINK}`, title: `See ${WEB_LINK}` },
+  { name: "web link before a cut local link", prompt: `See ${WEB_LINK} and [notes](/srv/Private Docs/a.md) today`, indexed: `See ${WEB_LINK} and [notes](/srv/Priv…`, title: `See ${WEB_LINK} and notes today` },
+  { name: "two lines in one index title", prompt: "Please\ncheck [notes](/srv/Private Docs/a.md) today\nThanks", indexed: "Please check [notes](/srv/Private Docs/a.md)", title: "Please check notes" },
+  { name: "heading", prompt: "# Check [notes](/srv/Private Docs/a.md) today", indexed: "# Check [notes](/srv/Private Docs/a.md)", title: "# Check notes" },
+  { name: "chosen title with a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `My ${WEB_LINK}`, title: `My ${WEB_LINK}`, chosen: true },
+];
+
+// Rejects half of a surrogate pair and what the renderers show in its place.
+export function assertCompleteCharacters(text, message) {
+  assert.ok(text.isWellFormed() && !/\uFFFD|invalid XML character/u.test(text), `${message}: ${JSON.stringify(text.slice(-40))}`);
+}
 
 export function assertNoLocalTarget(text, message) {
   for (const marker of LOCAL_TARGET_MARKERS) assert.ok(!text.includes(marker), `${message}: ${marker}`);

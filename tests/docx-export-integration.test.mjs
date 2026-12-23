@@ -11,7 +11,7 @@ import { Packer } from "docx";
 import xmlJs from "xml-js";
 
 import { exportArchive, INCOMPLETE_MARKER_NAME, resolveDocumentFormats } from "../bin/export-codex-project-chats.mjs";
-import { DOCUMENT_TITLE_CASES, assertNoLocalTarget, readDocumentTitles } from "./fixtures/document-titles.mjs";
+import { DOCUMENT_TITLE_CASES, INDEX_TITLE_CASES, assertCompleteCharacters, assertNoLocalTarget, readDocumentTitles, unicodeTitleCases } from "./fixtures/document-titles.mjs";
 import { ACTIVE_SESSION_ID, writeReadingOutputFixture } from "./fixtures/reading-output/sessions.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -302,8 +302,10 @@ test("DOCX and PDF titles taken from the first message hide local link targets",
       ...DOCUMENT_TITLE_CASES,
       { name: "index title equal to the message", prompt: linkPrompt, indexed: linkPrompt, title: "Please check notes today" },
       { name: "index title cut inside the target", prompt: linkPrompt, indexed: `${linkPrompt.slice(0, 38)}...`, title: "Please check notes today" },
-      { name: "index title chosen by the user", prompt: linkPrompt, indexed: ownTitle, title: ownTitle },
+      { name: "index title chosen by the user", prompt: linkPrompt, indexed: ownTitle, title: ownTitle, chosen: true },
       { name: "request after added context", prompt: `# Files mentioned by the user:\n\n## My request for Codex:\n${linkPrompt}`, recorded: linkPrompt, title: "Please check notes today" },
+      ...unicodeTitleCases(120),
+      ...INDEX_TITLE_CASES,
     ];
     const id = (index) => `aaaaaaaa-aaaa-7aaa-8aaa-${String(index).padStart(12, "0")}`;
     const index = [];
@@ -319,12 +321,13 @@ test("DOCX and PDF titles taken from the first message hide local link targets",
     await fs.writeFile(path.join(codexHome, "session_index.jsonl"), `${index.map((item) => JSON.stringify(item)).join("\n")}\n`, "utf8");
     for (const exportProfile of ["complete", "readable"]) {
       const result = await exportArchive({ codexHome, scope: "all", outputDirectory: path.join(temp, exportProfile), exportProfile, documentFormats: ["docx", "pdf"] });
-      for (const [number, { name, prompt, indexed, recorded = indexed || prompt, title }] of cases.entries()) {
+      for (const [number, { name, prompt, indexed, recorded = indexed || prompt, title, chosen }] of cases.entries()) {
         const label = `${exportProfile}: ${name}`;
         const row = result.rows.find((session) => session.session_id === id(number));
         const { documentText, ...titles } = await readDocumentTitles(result.outputDirectory, row);
         assert.deepEqual(titles, { heading: title, property: title, pdf: title }, label);
-        if (title !== ownTitle) assertNoLocalTarget(documentText, label);
+        if (!chosen) assertNoLocalTarget(documentText, label);
+        assertCompleteCharacters(documentText, label);
         const full = recorded || prompt;
         assert.equal(row.title, full.length > 120 ? `${full.slice(0, 119).trimEnd()}…` : full, `${label}: the manifest keeps the recorded title`);
       }

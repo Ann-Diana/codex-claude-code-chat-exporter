@@ -31,7 +31,8 @@ import {
   createDocumentMessage,
   createSessionDocumentHeader,
   deriveDocumentTitle,
-  MAX_TITLE_SOURCE_LENGTH,
+  readTitleText,
+  shortenTitle,
 } from "../lib/document-model.mjs";
 import {
   buildDeterministicDocx,
@@ -3756,37 +3757,101 @@ function portableBasename(value) {
 }
 
 function deriveTitle(text, maxLength = 96) {
-  const lines = String(text || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const candidate = lines.find((line) => !/^<[^>]+>$/.test(line) && !/^\[.*\]$/.test(line)) || lines[0] || "";
-  const compact = candidate.replace(/\s+/g, " ");
-  if (compact.length <= maxLength) return compact;
-  return `${compact.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+  const value = String(text || "");
+  const { start, end } = findTitleLine(value);
+  return shortenTitle(value.slice(start, end), maxLength);
+}
+
+// The line that gives a text its title: the first one that is not only a tag or
+// a label in brackets, or else the first one that is not blank.
+function findTitleLine(text) {
+  let firstLine = null;
+  for (const line of readTitleLines(text)) {
+    if (!line.isSkipped) return line;
+    firstLine ??= line;
+  }
+  return firstLine || { start: 0, end: 0 };
+}
+
+// Lists the lines that are not blank, up to the one that gives the title.
+function* readTitleLines(text) {
+  for (const match of text.matchAll(/[^\n]+/gu)) {
+    const line = match[0].trim();
+    if (!line) continue;
+    const start = match.index + match[0].indexOf(line);
+    const isSkipped = /^<[^>]+>$/.test(line) || /^\[.*\]$/.test(line);
+    yield { start, end: start + line.length, isSkipped };
+    if (!isSkipped) return;
+  }
 }
 
 function resolveDisplayTitle(meta, indexedThreadName) {
   const indexedTitle = deriveTitle(indexedThreadName, 120);
-  const request = userRequestText(meta.firstUserText);
+  const message = String(meta.firstUserText || "").replace(/\r\n/g, "\n");
+  const request = userRequestText(message);
   const firstDirectTitle = deriveTitle(request, 120);
   // Word and PDF hide local link targets in a title taken from a message.
-  const documentTitle = deriveDocumentTitle(request, (text) => deriveTitle(text, 120));
+  const documentTitle = deriveDocumentTitle(request, (text) => shortenTitle(text, 120), findTitleLine(request));
   const indexedTitleStatus = validateIndexedTitle(indexedTitle, firstDirectTitle, meta.eventAnalysis?.nonDirectTitleCandidates || []);
   if (indexedTitle && indexedTitleStatus === "ACCEPTED") {
-    const isFromRequest = indexedTitle === firstDirectTitle || isRequestExcerpt(indexedTitle, request);
-    return { displayTitle: indexedTitle, documentTitle: isFromRequest ? documentTitle : indexedTitle, indexedTitleStatus, source: "session_index" };
+    const indexedDocumentTitle = indexedTitle === firstDirectTitle ? documentTitle : hideIndexedTitleTargets(indexedTitle, message, request);
+    return { displayTitle: indexedTitle, documentTitle: indexedDocumentTitle, indexedTitleStatus, source: "session_index" };
   }
   if (firstDirectTitle) return { displayTitle: firstDirectTitle, documentTitle, indexedTitleStatus, source: "direct_user_message" };
   const neutralTitle = neutralSessionTitle(meta);
   return { displayTitle: neutralTitle, documentTitle: neutralTitle, indexedTitleStatus, source: meta.sessionKind === SESSION_KIND.SUBAGENT ? "neutral_subagent" : "neutral_no_user" };
 }
 
-// An index title that repeats the start of the request up to a link target was
-// taken from it, not chosen by the user.
-function isRequestExcerpt(indexedTitle, request) {
-  const excerpt = normalizeTitleForCompare(indexedTitle.replace(/(?:…|\.{3})$/u, ""));
-  return excerpt.includes("](") && normalizeTitleForCompare(request.slice(0, MAX_TITLE_SOURCE_LENGTH)).startsWith(excerpt);
+// An index title that repeats the title line of the message, or a line skipped
+// before it, was taken from there, not chosen by the user. It changes only if it
+// holds a link target that the message text hides. If it ends inside such a
+// target, the rest of the line completes it.
+function hideIndexedTitleTargets(indexedTitle, message, request) {
+  if (!indexedTitle.includes("](")) return indexedTitle;
+  // The title limit can cut "..." itself, which leaves ".…" or "..…".
+  const cutMark = indexedTitle.match(/\s*(?:\.{0,2}…|\.{3})$/u)?.[0] || "";
+  const excerpt = indexedTitle.slice(0, indexedTitle.length - cutMark.length);
+  for (const text of [request, message]) {
+    for (const line of readTitleLines(text)) {
+      const range = matchTitleExcerpt(excerpt, text, line.start);
+      if (!range) continue;
+      const shown = readTitleText(text, range);
+      if (!shown.hidesTarget) return indexedTitle;
+      const prefix = excerpt.slice(0, titleTextStart(excerpt, 0));
+      if (!shown.endsInTarget) return shortenTitle(prefix + shown.text + cutMark, 120);
+      const lineEnd = text.indexOf("\n", range.end);
+      return shortenTitle(prefix + readTitleText(text, { start: range.start, end: lineEnd < 0 ? text.length : lineEnd }).text, 120);
+    }
+  }
+  return indexedTitle;
+}
+
+// Finds the part of `text` from `start` on that an index title repeats. Like
+// normalizeTitleForCompare, it ignores heading marks, case and white space.
+function matchTitleExcerpt(excerpt, text, start) {
+  const textStart = titleTextStart(text, start);
+  let end = textStart;
+  for (let index = titleTextStart(excerpt, 0); index < excerpt.length;) {
+    const expected = readTitleCharacter(excerpt, index);
+    const actual = readTitleCharacter(text, end);
+    if (expected.value !== actual.value) return null;
+    index = expected.end;
+    end = actual.end;
+  }
+  return { start: textStart, end };
+}
+
+function titleTextStart(text, start) {
+  const heading = /\s*(?:#+\s*)?/uy;
+  heading.lastIndex = start;
+  return start + heading.exec(text)[0].length;
+}
+
+function readTitleCharacter(text, index) {
+  const space = /[\s<>_]+/uy;
+  space.lastIndex = index;
+  const match = space.exec(text);
+  return match ? { value: " ", end: space.lastIndex } : { value: text.charAt(index).toLowerCase(), end: index + 1 };
 }
 
 function validateIndexedTitle(indexedTitle, firstDirectTitle, nonDirectTitleCandidates = []) {

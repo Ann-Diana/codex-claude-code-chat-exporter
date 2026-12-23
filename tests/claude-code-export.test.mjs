@@ -35,7 +35,7 @@ import { assertExactProjectArgument, displayField, formatProjectLine, runClaudeC
 import { DISCOVERY_BYTES_PER_ENTRY, DISCOVERY_LIMITS, ROUTE_READ_LIMIT_BYTES, SESSION_METADATA_LIMITS, claudeProjectIdentity, compareTimestamps, discoverClaudeCodeSessions, discoveryEntryBytes, projectClaudeCodeRecord, readClaudeCodeSessionMeta, readClaudeCodeSessionRoute, splitRuntimeContext } from "../lib/claude-code-source.mjs";
 import { createSourceProtection } from "../lib/path-safety.mjs";
 import { streamSessionRecords } from "../lib/session-record-reader.mjs";
-import { DOCUMENT_TITLE_CASES, assertNoLocalTarget, readDocumentTitles } from "./fixtures/document-titles.mjs";
+import { DOCUMENT_TITLE_CASES, assertCompleteCharacters, assertNoLocalTarget, readDocumentTitles, unicodeTitleCases } from "./fixtures/document-titles.mjs";
 import {
   ALPHA_CWD,
   BETA_CWD,
@@ -2321,6 +2321,7 @@ test("Word and PDF titles taken from the first message hide local link targets",
     const customTitle = "Custom [notes](C:\\Private Docs\\plan.docx)";
     const cases = [
       ...DOCUMENT_TITLE_CASES,
+      ...unicodeTitleCases(96),
       { name: "custom session title", prompt: "Please check the parser.", customTitle, title: customTitle },
       { name: "tag-only message", prompt: "<system-reminder>See [notes](/srv/Private Docs/a.md)</system-reminder>", title: "<system-reminder>See notes</system-reminder>" },
     ];
@@ -2335,13 +2336,13 @@ test("Word and PDF titles taken from the first message hide local link targets",
       const out = path.join(root, exportProfile);
       const result = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: out, scope: "all", exportProfile, documentFormats: ["docx", "pdf"] });
       const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
-      for (const [index, { name, prompt, title, customTitle: custom }] of cases.entries()) {
+      for (const [index, { name, prompt, title, customTitle: custom, recorded = custom || prompt }] of cases.entries()) {
         const label = `${exportProfile}: ${name}`;
         const row = manifest.sessions.find((session) => session.session_id === id(index));
         const { documentText, ...titles } = await readDocumentTitles(out, row);
         assert.deepEqual(titles, { heading: title, property: title, pdf: title }, label);
         if (!custom) assertNoLocalTarget(documentText, label);
-        const recorded = custom || prompt;
+        assertCompleteCharacters(documentText, label);
         assert.equal(row.title, recorded.length > 96 ? `${recorded.slice(0, 95).trimEnd()}…` : recorded, `${label}: the manifest keeps the recorded title`);
         const markdown = decodeEntities(await fs.readFile(path.join(out, row.markdown_file), "utf8"));
         assert.ok(markdown.includes(`# ${row.title}\n`), `${label}: Markdown keeps the recorded title`);

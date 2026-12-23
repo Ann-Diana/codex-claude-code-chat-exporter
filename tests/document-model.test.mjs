@@ -16,8 +16,9 @@ import {
   createDocumentMessage,
   createSessionDocumentHeader,
   deriveDocumentTitle,
+  shortenTitle,
 } from "../lib/document-model.mjs";
-import { DOCUMENT_TITLE_CASES, LOCAL_TARGET_MARKERS } from "./fixtures/document-titles.mjs";
+import { DOCUMENT_TITLE_CASES, LOCAL_TARGET_MARKERS, unicodeTitleCases } from "./fixtures/document-titles.mjs";
 
 test("reading text extraction never coerces invalid fields of known text content types", () => {
   const invalidValues = [42, true, false, null, { private_marker: "OBJECT_MUST_NOT_RENDER" }, {}, ["ARRAY_MUST_NOT_RENDER"], []];
@@ -537,6 +538,7 @@ test("document titles hide the link targets that the message text hides", () => 
     { name: "local link after a long message part", prompt: `[a](/srv/Private Docs/a.md) ${filler}`, title: shorten(`a ${filler}`) },
     { name: "local link after more white space than is searched", prompt: `${" ".repeat(MAX_TITLE_SOURCE_LENGTH + 1)}[a](/srv/Private Docs/a.md)`, title: "…" },
   ];
+  for (const { name, prompt, title } of unicodeTitleCases(96)) assert.equal(deriveDocumentTitle(prompt, (text) => shortenTitle(text, 96)), title, name);
   for (const { name, prompt, title } of cases) {
     const actual = deriveDocumentTitle(prompt, shorten);
     assert.equal(actual, title, name);
