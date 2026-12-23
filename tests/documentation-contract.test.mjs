@@ -67,12 +67,12 @@ const approvedVsixBadges = [
 ];
 const publicImages = new Map([
   ["docs/assets/codex-project-chat-exporter-hero.png", "61fb3a031cef1976be118648c97e6519b5cf54b1c8fdc9e38d507a467f96ad51"],
-  ["docs/screenshots/export-html-images.png", "0f1aaeab8e30fb642dea7bd147b4a1dddbbeb92623343cbef8af13a63cd21edd"],
-  ["docs/screenshots/export-docx-images.png", "d93212878b708acff4e0c3f56add910ad15e8ffd9e6f3fe9b582a0dce56dd96d"],
-  ["docs/screenshots/export-pdf-images.png", "333e676763748332faf291683c9a35f6ca17fb48d5518a392eb4c9b33983b7dd"],
-  ["docs/screenshots/export-output-overview.png", "31d11787d57d1355ab15b5f9eb0617fe8d0eff4387c69b8c2a67cae45528dfb8"],
+  ["docs/screenshots/export-html-images.png", "949d7663ade1b8a092025bf1c75538bef8439d30c70ce7783ecbb0142691787e"],
+  ["docs/screenshots/export-docx-images.png", "2376cb9435e21e7d71dd2017ef53746115e18edbe2cbc519943500aa5542cc03"],
+  ["docs/screenshots/export-pdf-images.png", "82af0bc735c60c628672fe9add5c1ed71324f14fc471b672f2032e008c2c7684"],
+  ["docs/screenshots/export-output-overview.png", "be081fd7d76505648aa878e95f150aa4def9291d4d9d035e76eee959861df70b"],
   ["integrations/vscode/images/codex-project-chat-exporter-hero.png", "61fb3a031cef1976be118648c97e6519b5cf54b1c8fdc9e38d507a467f96ad51"],
-  ["integrations/vscode/images/00-export-results.png", "31d11787d57d1355ab15b5f9eb0617fe8d0eff4387c69b8c2a67cae45528dfb8"],
+  ["integrations/vscode/images/00-export-results.png", "be081fd7d76505648aa878e95f150aa4def9291d4d9d035e76eee959861df70b"],
   ["integrations/vscode/images/01-scope-picker.png", "aef13c7b2f856bb1c1d946cd5556341c1f234d23d41bab43b1a80e80fbed405e"],
   ["integrations/vscode/images/02-project-history-picker.png", "437b751ede0c909e6b188b0dfaddaffc066d87ba4b7f1ee3f7e9f64463c31fd5"],
   ["integrations/vscode/images/03-document-format-picker.png", "5167954996b948e269b8db5c3236f5297fb81ecfd6128f9c25542862254c91bf"],
