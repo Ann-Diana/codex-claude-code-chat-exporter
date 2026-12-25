@@ -36,6 +36,7 @@ const PACKAGED_MISSING_PROJECT = process.platform === "win32" ? "C:\\Synthetic\\
 const PACKAGED_README_REPOSITORY_URL = "https://github.com/Ann-Diana/codex-claude-code-chat-exporter";
 const SUPPORT_ISSUES_URL = "https://github.com/Ann-Diana/codex-claude-code-chat-exporter/issues";
 const SUPPORT_ISSUES_LINK_PREFIX = "- [Support and bug reports: GitHub Issues](";
+const AWESOME_CODEX_CLI_URL = "https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management";
 const PACKAGED_README_TRANSFORMATIONS = [
   {
     source: 'src="images/codex-project-chat-exporter-hero.png"',
@@ -347,6 +348,7 @@ test("external URLs and deliberately live services are unchanged even with main 
   const targets = [
     base, `${base}/`, ...["issues", "pull/13", "pulls", "actions/workflows/test.yml", "releases/tag/v0.4.0", "discussions", "security"].map((route) => `${base}/${route}?ref=main#main`),
     "https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode",
+    AWESOME_CODEX_CLI_URL,
     "https://img.shields.io/github/actions/workflow/status/Ann-Diana/codex-claude-code-chat-exporter/test.yml?branch=main",
     `${base}/issues?next=${base}/blob/main/FAQ.md#main`,
     `https://example.test/?next=${base}/blob/main/FAQ.md#main`,
@@ -760,19 +762,20 @@ test("R-01 the rewritten README is gated again before the archive writer can run
   } finally { Marked.prototype.parser = original; await fs.rm(temp, { recursive: true, force: true }); }
 });
 
-test("R-01 all 24 real README targets are parsed and exactly 13 content targets are pinned", async () => {
+test("R-01 all 26 real README targets are parsed and exactly 13 content targets are pinned", async () => {
   const source = await fs.readFile(path.join(extensionRoot, "README.md"), "utf8");
   const result = transformPackagedReadme(source, EXPECTED_SOURCE_REF);
   const sourceTargets = [...markdownLinkTargets(source), ...htmlImageSources(source)];
   const resultTargets = [...markdownLinkTargets(result), ...htmlImageSources(result)];
-  assert.equal(sourceTargets.length, 24); assert.equal(resultTargets.length, 24);
+  assert.equal(sourceTargets.length, 26); assert.equal(resultTargets.length, 26);
+  assert.equal(resultTargets.filter((target) => target === AWESOME_CODEX_CLI_URL).length, 1);
   assertAllPinnedReadmeLinks(result);
   assert.equal(resultTargets.filter((target, index) => target !== sourceTargets[index]).length, 13);
   assert.equal(result, expectedPackagedReadme(source));
   const before = verifyReadmeRendererAgreement(source), after = verifyReadmeRendererAgreement(result);
-  assert.equal(before.mdast.length, 24); assert.equal(before.marked.length, 24);
+  assert.equal(before.mdast.length, 26); assert.equal(before.marked.length, 26);
   for (const parser of ["mdast", "marked"]) {
-    assert.equal(after[parser].length, 24);
+    assert.equal(after[parser].length, 26);
     const changed = after[parser].filter((target, index) => target.url !== before[parser][index].url);
     assert.equal(changed.length, 13);
     for (const target of changed) {
