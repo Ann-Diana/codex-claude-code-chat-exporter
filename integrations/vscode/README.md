@@ -20,6 +20,13 @@ Choose your current workspace, a previous project, single chats or all local ses
 
 DOCX and PDF are generated directly on your computer, without Word or LibreOffice. Local Codex or Claude Code session files are required; ordinary ChatGPT web conversations and cloud-only tasks are outside the supported scope.
 
+## What sets it apart
+
+- **Word documents from local AI coding chats.** This is the only exporter we know of that turns local Codex and Claude Code chats into editable Word documents (as of December 2026). Searchable PDFs are included too.
+- **Focus on your conversations.** Codex stores subagents and Guardian reviews, its automatic approval checks, as separate sessions. Leave them out with one choice. The index of an All Sessions export shows how many were left out.
+- **Clear about missing IDs.** If a Codex session has no usable ID, the list marks it instead of hiding it. You can still export it with its project or with All Sessions.
+- **Included in a curated list.** The exporter is part of [Awesome Codex CLI](https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management), a curated collection of tools and resources for Codex.
+
 ## Typical uses
 
 - **Document a project** – keep the decisions, discussions and results of your AI coding sessions next to the project.
