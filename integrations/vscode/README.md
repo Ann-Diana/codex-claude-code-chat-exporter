@@ -78,6 +78,7 @@ If the base path is occupied by a file or a file conflict occurs inside a runnin
 - **Project from Codex history…** or **Project from Claude Code history…** selects an exact recorded path from the chosen source even when the former folder no longer exists. Claude Code history shows the chat title for a single session when available, or the folder name and count for several. Search any part of the path or hover over the info icon to read it.
 - **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Search, select one or more and export only those, for example to share one conversation. Codex sessions marked “no usable ID” can only be exported with their project or with **All Sessions**; those marked as conflicting cannot be exported. Claude Code copies marked “ID in several project folders” can each be chosen; the entry shows the folder.
 - **All Sessions** includes the selected source’s local sessions, including active and archived sessions for Codex. Claude Code project selection uses the first working directory found within the routing limit; All Sessions also includes unrouted transcripts.
+- **Codex subagents and Guardian reviews** are stored as sessions of their own, often far more than conversations. If there are any, Single Sessions and All Sessions first ask what to include: **Conversations only**, **Conversations and subagents** or **Everything**. In the list, these entries are labelled. The index says how many sessions a filtered export left out.
 
 ### Profiles and formats
 

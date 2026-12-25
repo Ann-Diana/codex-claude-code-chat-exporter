@@ -951,3 +951,117 @@ test("the session list assigns each file of a source group once", () => {
     assert.equal(joined.reads(), 50, status);
   }
 });
+
+const GUARDIAN = { thread_source: "guardian_review", source: { subagent: { other: "guardian" } } };
+const SPAWNED = { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: "talk" } } } };
+
+function groupedSessions() {
+  const file = (id, extra, text = "Synthetic answer.") => [`rollout-${id}.jsonl`, sessionRows(id, oldPath, text, { extra })];
+  return Object.fromEntries([
+    file("talk", { thread_source: "user", source: "vscode" }),
+    file("legacy", {}),
+    file("helper", SPAWNED),
+    file("helper-source-only", { source: { subagent: "review" } }),
+    file("check-1", GUARDIAN),
+    file("check-2", { source: { subagent: { other: "guardian" } } }),
+    file("check-3", { thread_source: "guardian_review" }),
+    // Contradictory origins and look-alike keys never hide a session.
+    file("disputed", { ...GUARDIAN, thread_source: "user" }),
+    file("lookalike", { "source.subagent.other": "guardian", "source.subagent": { other: "guardian" } }),
+  ]);
+}
+
+test("--list-sessions and the picker inventory name the origin of each session", async () => {
+  const home = await sessionHome(groupedSessions());
+  try {
+    const expected = {
+      talk: "conversation", legacy: "conversation", disputed: "conversation", lookalike: "conversation",
+      helper: "subagent", "helper-source-only": "subagent",
+      "check-1": "guardian-review", "check-2": "guardian-review", "check-3": "guardian-review",
+    };
+    const listed = await home.listed();
+    assert.deepEqual(Object.fromEntries(Object.keys(expected).map(id => [id, listed[`rollout-${id}.jsonl`].session_group])), expected);
+    const inventory = await home.inventory();
+    assert.deepEqual(Object.fromEntries(inventory.map(session => [session.sessionId, session.group])), expected);
+  } finally { await home.cleanup(); }
+});
+
+test("a session filter leaves out subagents and Guardian reviews and says so", async () => {
+  const home = await sessionHome(groupedSessions());
+  try {
+    const run = async (name, args) => {
+      const out = path.join(home.temp, name);
+      const result = JSON.parse((await home.cli([...args, "--out", out, "--report-format", "json"])).stdout);
+      const [manifest, index, html, readme] = await Promise.all(["manifest.json", "index.md", "index.html", "README.txt"].map(file => fs.readFile(path.join(out, file), "utf8")));
+      return { result, manifest: JSON.parse(manifest), texts: [index, html, readme] };
+    };
+    const conversations = ["disputed", "legacy", "lookalike", "talk"];
+    const withSubagents = [...conversations, "helper", "helper-source-only"].sort();
+    for (const [name, args, expected, leftOut, note] of [
+      ["all-conversations", ["--all", "--session-filter", "conversations"], conversations, { subagents: 2, guardian_reviews: 3 }, "Session filter: conversations only. Left out: 2 subagent sessions and 3 Guardian reviews."],
+      ["all-with-subagents", ["--all", "--session-filter", "with-subagents"], withSubagents, { subagents: 0, guardian_reviews: 3 }, "Session filter: conversations and subagents. Left out: 3 Guardian reviews."],
+      ["project", ["--recorded-project", oldPath, "--session-filter", "conversations"], conversations, { subagents: 2, guardian_reviews: 3 }, "Left out: 2 subagent sessions and 3 Guardian reviews."],
+      ["readable", ["--all", "--profile", "readable", "--session-filter", "conversations"], conversations, { subagents: 2, guardian_reviews: 3 }, "Left out: 2 subagent sessions and 3 Guardian reviews."],
+    ]) {
+      const { result, manifest, texts } = await run(name, args);
+      assert.deepEqual(manifest.sessions.map(session => session.session_id).sort(), expected, name);
+      assert.deepEqual(manifest.session_filter, { name: args.at(-1), left_out: leftOut }, name);
+      assert.deepEqual(result.session_filter, manifest.session_filter, name);
+      for (const text of texts) assert.ok(text.includes(note), `${name}: every overview names what is missing`);
+    }
+    for (const [name, args] of [["default", ["--all"]], ["everything", ["--all", "--session-filter", "all"]]]) {
+      const { result, manifest, texts } = await run(name, args);
+      assert.equal(manifest.sessions.length, 9, name);
+      assert.equal(Object.hasOwn(manifest, "session_filter") || Object.hasOwn(result, "session_filter"), false, "a complete export carries no filter note");
+      for (const text of texts) assert.equal(text.includes("Session filter"), false, name);
+    }
+  } finally { await home.cleanup(); }
+});
+
+test("session filters reject wrong values, single sessions and an empty result", async () => {
+  const home = await sessionHome(Object.fromEntries(Object.entries(groupedSessions()).filter(([name]) => name.includes("check"))));
+  try {
+    for (const args of [["--all", "--session-filter"], ["--all", "--session-filter", "chats"], ["--all", "--session-filter", "constructor"],
+      ["--session", "check-1", "--session-filter", "all"], ["--list", "--session-filter", "all"], ["--list-sessions", "--session-filter", "all"], ["--diagnose", "--session-filter", "all"]]) {
+      await assert.rejects(() => home.cli(args), e => e.code === 2, args.join(" "));
+    }
+    const { codexHome, temp } = home;
+    for (const options of [{ scope: "all", sessionFilter: "chats" }, { scope: "all", sessionFilter: null }, { scope: "sessions", sessionIds: ["check-1"], sessionFilter: "all" }]) {
+      const outputDirectory = path.join(temp, "refused");
+      await assert.rejects(() => exportArchive({ codexHome, outputDirectory, ...options }), { code: "INVALID_SESSION_FILTER" });
+      await assert.rejects(fs.stat(outputDirectory), { code: "ENOENT" });
+    }
+    const empty = path.join(temp, "empty");
+    await assert.rejects(() => exportArchive({ codexHome, outputDirectory: empty, scope: "all", sessionFilter: "conversations" }), { code: "NO_FILTERED_SESSIONS" });
+    await assert.rejects(fs.stat(path.join(empty, "manifest.json")), { code: "ENOENT" });
+  } finally { await home.cleanup(); }
+});
+
+test("a single nested Guardian review without content is grouped like in a complete export", async () => {
+  const id = n => `eeeeeeee-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const [root, middle, review, orphan, disputed, twinParent, twinReview] = [1, 2, 3, 4, 5, 6, 7].map(id);
+  const encrypted = { type: "response_item", timestamp: "2026-08-01T10:00:00Z", payload: { type: "compaction", encrypted_content: "opaque-fixture-content" } };
+  const silent = (key, extra) => [sessionRows(key, oldPath, "", { extra })[0], encrypted];
+  const nested = { ...GUARDIAN, session_id: root, parent_thread_id: middle };
+  const spawned = { ...SPAWNED, session_id: root, parent_thread_id: root };
+  const home = await sessionHome({
+    [`rollout-${root}.jsonl`]: sessionRows(root, oldPath, "Main answer.", { extra: { thread_source: "user" } }),
+    [`rollout-${middle}.jsonl`]: sessionRows(middle, oldPath, "Subagent answer.", { extra: spawned }),
+    [`rollout-${review}.jsonl`]: silent(review, nested),
+    [`rollout-${orphan}.jsonl`]: silent(orphan, { ...nested, parent_thread_id: id(99) }),
+    [`rollout-${disputed}.jsonl`]: silent(disputed, { ...nested, session_id: id(98) }),
+    // Two different sources for one parent ID prove nothing.
+    [`rollout-a-${twinParent}.jsonl`]: sessionRows(twinParent, oldPath, "One.", { extra: spawned }),
+    [`rollout-b-${twinParent}.jsonl`]: sessionRows(twinParent, oldPath, "Two.", { extra: { ...spawned, session_id: id(97), parent_thread_id: id(97) } }),
+    [`rollout-${twinReview}.jsonl`]: silent(twinReview, { ...nested, parent_thread_id: twinParent }),
+  });
+  try {
+    const { codexHome, temp } = home;
+    for (const [key, grouped] of [[review, true], [orphan, false], [disputed, false], [twinReview, false]]) {
+      const result = await exportArchive({ codexHome, outputDirectory: path.join(temp, `one-${key}`), scope: "sessions", sessionIds: [key] });
+      const html = await fs.readFile(result.htmlIndexPath, "utf8");
+      assert.equal(result.exportedSessionCount, 1);
+      assert.equal(html.includes('<details id="guardian-reviews">'), grouped, key);
+    }
+  } finally { await home.cleanup(); }
+});

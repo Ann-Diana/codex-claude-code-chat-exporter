@@ -18,12 +18,14 @@ The shared JavaScript API uses `documentFormats: ["docx"]`. The VS Code adapter 
 
 - a stable session ID and physical JSONL record ordinal;
 - an explicit role: `USER`, `ASSISTANT`, `SUBAGENT`, `RUNTIME_CONTEXT`, `UNCLASSIFIED`, or `TOOL`;
-- ordered paragraphs, headings, lists, links, and code blocks;
+- ordered paragraphs, headings, lists, tables, links, and code blocks;
 - local attachment references with stable attachment ordinals and hashes.
 
 The contract does not contain complete Raw events. The exporter processes sessions sequentially and builds at most one derived session document at a time. Markdown and DOCX are fed from the same session-record pass, so enabling DOCX does not add another complete JSONL scan.
 
 Lists retain their source marker family and logical restart. A standalone top-level marker begins at the normal paragraph margin with only a small hanging gap. A list receives a moderate block indent only when the immediately preceding ordinary paragraph ends with a colon; a colon inside a sentence or code does not announce a list. Further indentation represents actual nesting. Source line boundaries inside an ordinary paragraph become explicit line breaks instead of being flattened. Consecutive path-tree lines containing branch structure are conservatively promoted to a preformatted monospace block; a lone tree glyph or an arbitrary multiline path is not.
+
+A Markdown table needs a header row and a delimiter row with the same number of cells, up to 12 columns; anything else stays text. Missing cells are empty, and text beyond the last column stays in the last cell. Inside cells, `\|` becomes `|`, `<br>` a line break, and `*`, `**` or `***` italic or bold text. A `|` inside a link does not end the cell. DOCX and PDF share the column widths and repeat the header row on each page.
 
 Before the shared model is built, Readable alone applies a bounded message-text normalization. Natural direct-user and assistant prose changes EM DASH (`U+2014`) to EN DASH (`U+2013`); inline/fenced code, URLs, paths, filenames, structured examples, identifiers, and hashes remain unchanged. A standalone, structurally complete internal `<oai-mem-citation>` assistant block is omitted without removing adjacent prose. The stateful parser preserves user literals, block quotes, inline/fenced examples, nested/unknown markup, and incomplete blocks. Complete, Source snapshots, and Raw JSONL are not normalized.
 

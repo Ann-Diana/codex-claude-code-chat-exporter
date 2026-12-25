@@ -422,3 +422,36 @@ test("verified asset resolution fails closed for missing and manipulated files",
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+const TABLE_TEXT = [
+  "Before.", "", "| Name | Count | Where |", "|:---|---:|:-:|",
+  "| **Ann** | 1 | [docs](https://example.invalid/d) |", "| two<br>lines | 22 | [file](C:\\Private\\secret.txt) |", "", "| Next | table |", "|---|---|", "| a | b |", "", "After.",
+].join("\n");
+
+test("DOCX renders Markdown tables with a repeated header, alignment, styles and safe links", async () => {
+  const options = { header: createSessionDocumentHeader({ id: "tables" }), messages: [createDocumentMessage({ sessionId: "tables", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text: TABLE_TEXT })], resolveAsset: async () => null };
+  const bytes = await buildDeterministicDocx(options);
+  assert.equal(sha256(await buildDeterministicDocx(options)), sha256(bytes), "tables are rendered deterministically");
+  const zip = await JSZip.loadAsync(bytes);
+  const document = xml2js(await zip.file("word/document.xml").async("string"));
+  const tables = collectElements(document, "w:tbl");
+  assert.equal(tables.length, 2);
+  const [table] = tables;
+  const rows = collectElements(table, "w:tr");
+  assert.deepEqual(rows.map(row => collectElements(row, "w:tc").map(elementText)), [
+    ["Name", "Count", "Where"], ["Ann", "1", "docs (https://example.invalid/d)"], ["twolines", "22", "file [local file not included]"],
+  ]);
+  assert.deepEqual(rows.map(row => collectElements(row, "w:tblHeader").length), [1, 0, 0], "only the header row repeats on new pages");
+  assert.equal(collectElements(rows[2], "w:br").length, 1);
+  assert.deepEqual(collectElements(rows[1], "w:jc").map(e => e.attributes["w:val"]), ["left", "right", "center"]);
+  assert.equal(collectElements(collectElements(rows[1], "w:tc")[0], "w:b").length, 1);
+  assert.equal(collectElements(collectElements(rows[1], "w:tc")[1], "w:b").length, 0);
+  assert.equal(collectElements(rows[1], "w:hyperlink").length, 1);
+  assert.equal(collectElements(table, "w:tblLayout")[0].attributes["w:type"], "fixed");
+  const width = collectElements(table, "w:gridCol").reduce((total, column) => total + Number(column.attributes["w:w"]), 0);
+  assert.ok(width <= 9360 && width > 9350, "the table uses the text width of the page");
+  const body = collectElements(document, "w:body")[0].elements.map(element => element.name);
+  for (const index of body.keys()) if (body[index] === "w:tbl") assert.equal(body[index + 1], "w:p", "two tables never touch each other");
+  assert.equal(JSON.stringify(document).includes("Private"), false);
+  assert.equal((await zip.file("word/_rels/document.xml.rels").async("string")).includes("Private"), false);
+});

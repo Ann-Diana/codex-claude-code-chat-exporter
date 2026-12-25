@@ -8,6 +8,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { finished } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { formatDerivedTimestamp, indexUrl, renderHtmlIndex } from "../lib/archive-index.mjs";
 import {
@@ -130,6 +131,17 @@ const SESSION_KIND = Object.freeze({
   FORK: "FORK",
   UNKNOWN: "UNKNOWN",
 });
+const SESSION_GROUP = Object.freeze({
+  CONVERSATION: "conversation",
+  SUBAGENT: "subagent",
+  GUARDIAN_REVIEW: "guardian-review",
+});
+// Which sessions a project or all-sessions export contains. "all" is the default.
+const SESSION_FILTERS = Object.freeze({
+  conversations: Object.freeze([SESSION_GROUP.CONVERSATION]),
+  "with-subagents": Object.freeze([SESSION_GROUP.CONVERSATION, SESSION_GROUP.SUBAGENT]),
+  all: Object.freeze(Object.values(SESSION_GROUP)),
+});
 // Physical sources with one ID that are neither identical copies nor one history chain.
 const UNRESOLVED_SOURCE_STATUSES = new Set(["PRESENT_BUT_UNLINKED", "AMBIGUOUS_ORDER", "CONFLICTING_REFERENCE", "REFERENCE_CYCLE"]);
 const cliArgv = process.argv.slice(2);
@@ -209,6 +221,7 @@ function cliSuccessObject(args, result) {
     archived_session_count: result.archivedSessionCount,
     formats: result.formats,
     profile: result.exportProfile,
+    ...(result.sessionFilter ? { session_filter: result.sessionFilter } : {}),
   };
 }
 
@@ -338,6 +351,11 @@ function argsFromExportOptions(options) {
   if (options.allowOutputInToolDir) next["allow-output-in-tool-dir"] = true;
   if (options.performanceProfilePath) next["performance-profile"] = options.performanceProfilePath;
   if (options.documentFormats !== undefined) next.format = resolveDocumentFormats(options.documentFormats);
+  if (options.sessionFilter !== undefined) {
+    if (typeof options.sessionFilter !== "string" || !Object.hasOwn(SESSION_FILTERS, options.sessionFilter)) throw new ExportError("INVALID_SESSION_FILTER", "Unsupported session filter");
+    if (scope === "sessions") throw new ExportError("INVALID_SESSION_FILTER", "A session filter does not apply to single sessions");
+    next["session-filter"] = options.sessionFilter;
+  }
   return next;
 }
 
@@ -378,6 +396,7 @@ function createExportContext(args = {}, cwd = process.cwd(), runtimeOptions = {}
     sessionSelection,
     sessionIds: Object.freeze([...(args.session || [])]),
     onSelectSessions: runtimeOptions.onSelectSessions,
+    sessionFilter: args["session-filter"] || "all",
     exactProjectMatch: recordedProjectSelection || runtimeOptions.exactWorkspacePath === true,
     exactWorkspacePath: runtimeOptions.exactWorkspacePath === true,
     onSelectRecordedProject: runtimeOptions.onSelectRecordedProject,
@@ -588,7 +607,8 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   profiler?.setCounts({ scannedSessions: files.length });
   diagnosticReporter("discovery_end", { duration_ms: roundMs(performance.now() - discoveryStart), scanned_sessions: files.length });
   const hasCompressedRollout = exportableFiles.some((entry) => isCompressedRolloutPath(entry.file));
-  const needsCompleteInventory = listSessionsOnly || diagnoseOnly || (exportProfile === EXPORT_PROFILE.READABLE && exportAll && !hasCompressedRollout);
+  const needsCompleteInventory = listSessionsOnly || diagnoseOnly
+    || (exportProfile === EXPORT_PROFILE.READABLE && exportAll && context.sessionFilter === "all" && !hasCompressedRollout);
   const parsedEntries = [];
   const inventoryEntries = [];
   let metas;
@@ -660,6 +680,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
       const state = stateOf(meta);
       return {
         session_id: meta.id || meta.session_id || "",
+        session_group: state.group,
         selection_key: state.selectionKey || null,
         selectable: state.selectable,
         ambiguous: state.ambiguous,
@@ -703,6 +724,9 @@ async function runCommandInternal(context, { print, profiler, runState }) {
     if (print) printProjectList(projectListMetas || metas, context);
     throw new ExportError("NO_PROJECT_MATCH", "No sessions were recorded for the current workspace path. The project may have been moved, renamed or previously opened from another folder.");
   }
+  const filtered = applySessionFilter(selected, metas, context.sessionFilter);
+  if (!filtered.selected.length) throw new ExportError("NO_FILTERED_SESSIONS", "The session filter leaves no sessions to export.");
+  selected = filtered.selected;
   if (inventoryEntries.some((meta) => meta.discoverySnapshot?.firstRecordTruncated)) {
     throw new ExportError("SESSION_METADATA_LIMIT_EXCEEDED", "Session metadata exceeds the bounded discovery limit and cannot be classified safely");
   }
@@ -896,11 +920,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   const processingStartedAt = performance.now();
   const rows = [];
   const guardianViews = new Map();
-  const origins = new Map();
-  for (const { assetSnapshot: { guardianOrigin } } of tasks) {
-    const id = guardianOrigin.sessionId;
-    origins.set(id, origins.has(id) ? null : guardianOrigin);
-  }
+  const origins = createThreadOrigins(tasks.map((task) => task.assetSnapshot.guardianOrigin), resolution.registryEntries);
   const roots = new Map();
   for (const task of tasks) {
     throwIfExportAborted(context.abortSignal);
@@ -918,10 +938,10 @@ async function runCommandInternal(context, { print, profiler, runState }) {
   throwIfExportAborted(context.abortSignal);
   const indexesManifestStartedAt = performance.now();
   diagnosticReporter("indexes_and_manifest_start");
-  const manifest = await writeIndexFiles(outputDir, rows, profiler, context, sourceProtection, generation, assetPublication.summary, assetStore, guardianViews);
+  const manifest = await writeIndexFiles(outputDir, rows, profiler, context, sourceProtection, generation, assetPublication.summary, assetStore, guardianViews, filtered.report);
   const summaryStart = performance.now();
   diagnosticReporter("summary_start");
-  await writeSummary(outputDir, rows, context, sourceProtection, generation, assetPublication.summary, logicalProjects);
+  await writeSummary(outputDir, rows, context, sourceProtection, generation, assetPublication.summary, logicalProjects, filtered.report);
   throwIfExportAborted(context.abortSignal);
   profiler?.addPhase("other", performance.now() - summaryStart, 0, (await fsp.stat(path.join(outputDir, "README.txt"))).size);
   diagnosticReporter("summary_end", { duration_ms: roundMs(performance.now() - summaryStart) });
@@ -973,6 +993,7 @@ async function runCommandInternal(context, { print, profiler, runState }) {
     exportedSessionCount: rows.length,
     activeSessionCount: rows.filter((row) => row.storage === "active").length,
     archivedSessionCount: rows.filter((row) => row.storage === "archived").length,
+    ...(filtered.report ? { sessionFilter: filtered.report } : {}),
     warnings: [],
     runtimeTimings: {
       ...runtimeTimings,
@@ -1000,6 +1021,7 @@ function printExportResult(result, context) {
   console.log(`Sessions: ${result.exportedSessionCount}`);
   console.log(`Active: ${result.activeSessionCount}`);
   console.log(`Archived: ${result.archivedSessionCount}`);
+  if (result.sessionFilter) console.log(describeSessionFilter(result.sessionFilter));
   console.log(`Assets: ${result.assetSummary.assetOccurrences} occurrence(s), ${result.assetSummary.uniqueAssets} unique, ${result.assetSummary.uniqueAssetBytes} byte(s)`);
   console.log(`Profile: ${exportProfile}`);
   console.log(`Path style: ${pathStyle}`);
@@ -1047,6 +1069,55 @@ function sessionSelectionKey(meta) {
   return recorded && isValidSessionKey(meta.id) ? meta.id : "";
 }
 
+// Codex records subagents and Guardian reviews as sessions of their own. Only
+// their explicit origin counts: anything unclear or contradictory stays a
+// conversation, so a filter never hides it.
+function sessionGroup(meta) {
+  const thread = typeof meta.threadSource === "string" ? meta.threadSource.trim().toLowerCase() : "";
+  const origin = meta.subagentOrigin || "";
+  if (thread === "user") return SESSION_GROUP.CONVERSATION;
+  if (thread === "guardian_review" ? origin !== "other" : origin === "guardian" && (!thread || thread === "subagent")) return SESSION_GROUP.GUARDIAN_REVIEW;
+  return thread === "subagent" || origin ? SESSION_GROUP.SUBAGENT : SESSION_GROUP.CONVERSATION;
+}
+
+// "guardian" or "other" for the subagent origin in session_meta.source, else "".
+function subagentOrigin(source) {
+  const subagent = ownField(source, "subagent");
+  if (subagent == null) return "";
+  return ownField(subagent, "other") === "guardian" && Object.keys(subagent).length === 1 ? "guardian" : "other";
+}
+
+// Sources that share a selection key belong together: one conversation among
+// them keeps all of them.
+function sharedSessionGroup(metas) {
+  const groups = new Set(metas.map(sessionGroup));
+  return Object.values(SESSION_GROUP).find((group) => groups.has(group));
+}
+
+function applySessionFilter(selected, metas, name) {
+  if (name === "all") return { selected, report: null };
+  const kept = new Set();
+  const leftOut = { subagents: 0, guardian_reviews: 0 };
+  const wanted = new Set(selected);
+  for (const metasOfKey of groupSessionsByKey(metas)) {
+    const members = metasOfKey.filter((meta) => wanted.has(meta));
+    if (!members.length) continue;
+    const group = sharedSessionGroup(metasOfKey);
+    if (SESSION_FILTERS[name].includes(group)) for (const meta of members) kept.add(meta);
+    else leftOut[group === SESSION_GROUP.GUARDIAN_REVIEW ? "guardian_reviews" : "subagents"] += members.length;
+  }
+  return { selected: selected.filter((meta) => kept.has(meta)), report: Object.freeze({ name, left_out: Object.freeze(leftOut) }) };
+}
+
+function describeSessionFilter({ name, left_out: leftOut }) {
+  const count = (value, singular, plural) => `${value} ${value === 1 ? singular : plural}`;
+  const parts = [
+    leftOut.subagents && count(leftOut.subagents, "subagent session", "subagent sessions"),
+    leftOut.guardian_reviews && count(leftOut.guardian_reviews, "Guardian review", "Guardian reviews"),
+  ].filter(Boolean);
+  return `Session filter: ${name === "conversations" ? "conversations only" : "conversations and subagents"}. Left out: ${parts.join(" and ") || "nothing"}.`;
+}
+
 function groupSessionsByKey(metas) {
   const groups = new Map();
   for (const meta of metas) {
@@ -1066,7 +1137,7 @@ function sessionSelectionState(group) {
   const projectCount = new Set(group.map(sessionProjectIdentity)).size;
   const ambiguous = projectCount > 1;
   const unresolved = group.some(meta => UNRESOLVED_SOURCE_STATUSES.has(meta.physicalSourceGroup?.status));
-  return { selectionKey, selectable: Boolean(selectionKey) && !ambiguous && !unresolved, ambiguous, unresolved, projectCount };
+  return { selectionKey, selectable: Boolean(selectionKey) && !ambiguous && !unresolved, ambiguous, unresolved, projectCount, group: sharedSessionGroup(group) };
 }
 
 // --list-sessions reads complete files, which can find other IDs and folders
@@ -1276,7 +1347,7 @@ function observeRecordedTimestamp(meta, value) {
 function parseArgs(argv) {
   const parsed = {};
   const flagArgs = new Set(["all", "include-tools", "no-raw", "no-redact-markdown", "no-archived", "list", "list-sessions", "diagnose", "help", "version", "readable-paths", "allow-output-in-tool-dir"]);
-  const valueArgs = new Set(["project", "recorded-project", "history-project", "session", "out", "codex-home", "sessions-dir", "archived-dir", "session-index", "performance-profile", "profile", "format", "report-format"]);
+  const valueArgs = new Set(["project", "recorded-project", "history-project", "session", "out", "codex-home", "sessions-dir", "archived-dir", "session-index", "performance-profile", "profile", "format", "report-format", "session-filter"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "-h") {
@@ -1312,6 +1383,10 @@ function parseArgs(argv) {
   if (parsed.session && (parsed.list || parsed["list-sessions"] || parsed.diagnose)) throw cliUsageError("CLI_SELECTION_CONFLICT", "--session exports sessions and cannot be combined with --list, --list-sessions or --diagnose.");
   if ((parsed.list || parsed["list-sessions"]) && (parsed.all || parsed.project || parsed["recorded-project"])) throw cliUsageError("CLI_SELECTION_CONFLICT", "--list and --list-sessions show everything and cannot be combined with --all, --project or --recorded-project.");
   if (parsed.profile && !Object.hasOwn(EXPORT_PROFILES, parsed.profile)) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported export profile: ${parsed.profile}`);
+  if (parsed["session-filter"]) {
+    if (!Object.hasOwn(SESSION_FILTERS, parsed["session-filter"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported session filter: ${parsed["session-filter"]}`);
+    if (parsed.session || parsed.list || parsed["list-sessions"] || parsed.diagnose) throw cliUsageError("CLI_SELECTION_CONFLICT", "--session-filter applies to --all, --project and --recorded-project only.");
+  }
   if (parsed["report-format"] && !["text", "json"].includes(parsed["report-format"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", `Unsupported report format: ${parsed["report-format"]}`);
   if (parsed["recorded-project"] && !recordedPathIdentity(parsed["recorded-project"])) throw cliUsageError("CLI_UNSUPPORTED_VALUE", "Argument --recorded-project requires an absolute recorded path.");
   if (parsed.format) {
@@ -1882,6 +1957,8 @@ async function readSessionMeta(file, {
     cwd: "",
     timestamp: "",
     source: "",
+    subagentOrigin: "",
+    recordedIds: null,
     threadSource: "",
     parentThreadId: "",
     forkedFromId: "",
@@ -1931,6 +2008,8 @@ async function readSessionMeta(file, {
         meta.cwd = item.payload.cwd || meta.cwd;
         meta.timestamp = item.payload.timestamp || item.timestamp || meta.timestamp;
         meta.source = item.payload.source || meta.source;
+        meta.subagentOrigin = subagentOrigin(item.payload.source);
+        meta.recordedIds = recordedIds(item.payload.id, item.payload.session_id);
         meta.threadSource = item.payload.thread_source || meta.threadSource;
         meta.parentThreadId = item.payload.parent_thread_id || meta.parentThreadId;
         meta.forkedFromId = item.payload.forked_from_id || meta.forkedFromId;
@@ -1988,6 +2067,8 @@ const DISCOVERY_FIELD_LIMITS = Object.freeze({
   "payload.session_id": 4 * 1024,
   "payload.timestamp": 256,
   "payload.source": 4 * 1024,
+  "payload.source.subagent": 4 * 1024,
+  "payload.source.subagent.other": 4 * 1024,
   "payload.thread_source": 4 * 1024,
   "payload.parent_thread_id": 4 * 1024,
   "payload.forked_from_id": 4 * 1024,
@@ -2042,6 +2123,8 @@ async function readSessionDiscoveryMeta(file, { abortSignal, maxRecordBytes = DI
     timestamp: fields?.timestamp || new Date(Number(before.mtimeMs)).toISOString(),
     recordedLastSessionAt: fields?.timestamp || "",
     source: fields?.source || "",
+    subagentOrigin: fields?.subagentOrigin || "",
+    recordedIds: fields?.type === "session_meta" ? recordedIds(fields.id, fields.sessionId) : null,
     threadSource: fields?.threadSource || "",
     parentThreadId: fields?.parentThreadId || "",
     forkedFromId: fields?.forkedFromId || "",
@@ -2232,6 +2315,8 @@ async function collectDiscoveryFields(tokens, abortSignal) {
   const keyCounts = new Map(Object.keys(DISCOVERY_FIELD_LIMITS).map((field) => [field, 0]));
   let payloadKeyCount = 0;
   let payloadObjectCount = 0;
+  let subagentKeyCount = 0;
+  let subagentPresent = false;
   let active = null;
   for await (const token of tokens) {
     throwIfExportAborted(abortSignal);
@@ -2240,6 +2325,10 @@ async function collectDiscoveryFields(tokens, abortSignal) {
     if (token.type === "key" && field) keyCounts.set(field, keyCounts.get(field) + 1);
     if (token.type === "key" && token.path.length === 1 && token.path[0] === "payload") payloadKeyCount += 1;
     if (token.type === "object_start" && token.path.length === 1 && token.path[0] === "payload") payloadObjectCount += 1;
+    if (tokenAt(token, SUBAGENT_SOURCE_PATH)) {
+      if (token.type === "key") subagentKeyCount += 1;
+      if (token.type !== "null") subagentPresent = true;
+    }
     if (token.type === "string_start" && field) active = { field, length: 0, overflow: false, parts: [] };
     else if (token.type === "string_chunk" && active?.field === field) {
       active.length += token.value.length;
@@ -2262,6 +2351,7 @@ async function collectDiscoveryFields(tokens, abortSignal) {
     sessionId: single("payload.session_id") || "",
     timestamp: single("payload.timestamp") || "",
     source: single("payload.source") || "",
+    subagentOrigin: !subagentPresent ? "" : subagentKeyCount === 1 && single("payload.source.subagent.other") === "guardian" ? "guardian" : "other",
     threadSource: single("payload.thread_source") || "",
     parentThreadId: single("payload.parent_thread_id") || "",
     forkedFromId: single("payload.forked_from_id") || "",
@@ -2274,10 +2364,18 @@ async function collectDiscoveryFields(tokens, abortSignal) {
   };
 }
 
+const SUBAGENT_SOURCE_PATH = "payload.source.subagent";
+
+// Matches the tokens of the value at `path`, and for an object also its keys.
+function tokenAt(token, path) {
+  const tokenPath = token.type === "key" ? token.path.slice(0, -1) : token.path;
+  return tokenPath.length === 3 && tokenPath.join(".") === path;
+}
+
 function discoveryFieldForPath(tokenPath) {
   if (tokenPath.length === 1 && tokenPath[0] === "type") return "type";
-  if ((tokenPath.length !== 2 && tokenPath.length !== 3) || tokenPath[0] !== "payload") return "";
-  const field = tokenPath.length === 2 ? `payload.${tokenPath[1]}` : `payload.${tokenPath[1]}.${tokenPath[2]}`;
+  if (tokenPath.length < 2 || tokenPath.length > 4 || tokenPath[0] !== "payload" || tokenPath.some((key) => String(key).includes("."))) return "";
+  const field = tokenPath.join(".");
   return Object.hasOwn(DISCOVERY_FIELD_LIMITS, field) ? field : "";
 }
 
@@ -2359,8 +2457,49 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
   }
 }
 
+function recordedIds(id, sessionId) {
+  return Object.freeze({ id, sessionId });
+}
+
+// Origins by session ID. A parent that is not part of the export counts with the
+// first record that discovery read anyway, so choosing a single Guardian review
+// groups it like an export of its whole project. Several different sources for
+// one ID prove nothing: the result is null.
+function createThreadOrigins(selectedOrigins, inventoryEntries) {
+  const origins = new Map();
+  for (const origin of selectedOrigins) origins.set(origin.sessionId, origins.has(origin.sessionId) ? null : origin);
+  const others = new Map();
+  for (const entry of inventoryEntries) {
+    if (!entry.id || origins.has(entry.id)) continue;
+    if (!others.has(entry.id)) others.set(entry.id, []);
+    others.get(entry.id).push(entry);
+  }
+  return {
+    get(id) {
+      if (!origins.has(id) && others.has(id)) {
+        const candidates = others.get(id).map(discoveredOrigin);
+        origins.set(id, candidates.every((candidate) => isDeepStrictEqual(candidate, candidates[0])) ? candidates[0] : null);
+      }
+      return origins.get(id);
+    },
+  };
+}
+
+function createGuardianOrigin(sessionId) {
+  return { sessionId, parentId: "", secondaryId: "", inheritedUntil: 0, hasPrimaryId: false, identityConflict: false,
+    confirmed: false, conflicting: false, clientSource: false, guardianSubagent: false };
+}
+
+function discoveredOrigin(entry) {
+  const origin = createGuardianOrigin(entry.id);
+  if (entry.recordedIds) {
+    observeGuardianOrigin(origin, { payload: { id: entry.recordedIds.id || undefined, session_id: entry.recordedIds.sessionId || undefined, parent_thread_id: entry.parentThreadId || undefined } }, 1);
+  }
+  return origin;
+}
+
 // A nested rollout can name the root in session_id and its immediate parent in
-// parent_thread_id. Corroborate that chain using only selected rollouts' own metadata.
+// parent_thread_id. Corroborate that chain using only the rollouts' own metadata.
 // An incomplete chain returns undefined; conflicting evidence or a cycle returns null.
 function verifiedThreadRoot(id, origins, roots) {
   const path = new Set();
@@ -2403,8 +2542,7 @@ async function collectSessionAssets(file, sessionKey, assetStore, exportProfile,
   const summary = createSessionReaderSummary();
   const classifier = createSessionEventClassifier();
   // Parent and root references name recorded IDs, not archive keys.
-  const guardianOrigin = { sessionId: coverageOptions.sourceMeta?.id || sessionKey, parentId: "", secondaryId: "", inheritedUntil: 0, hasPrimaryId: false, identityConflict: false,
-    confirmed: false, conflicting: false, clientSource: false, guardianSubagent: false };
+  const guardianOrigin = createGuardianOrigin(coverageOptions.sourceMeta?.id || sessionKey);
   const readingSelection = new ReadingAssetSelection({
     includeReplacementHistory: exportProfile !== EXPORT_PROFILE.READABLE,
     includeTools,
@@ -4259,7 +4397,7 @@ function markdownFence(text) {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
-async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtection, generation, assetSummary, assetStore, guardianViews) {
+async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtection, generation, assetSummary, assetStore, guardianViews, sessionFilter) {
   const { diagnosticReporter, exportFormats, exportProfile, copyRaw, codexHome, sessionsDir, includeArchived, archivedSessionsDir, sessionIndexPath, pathStyle, includeTools } = context;
   const generatedAt = generation?.generatedAt || new Date().toISOString();
   throwIfExportAborted(context.abortSignal);
@@ -4271,7 +4409,7 @@ async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtec
   diagnosticReporter("index_start", { rows: indexRows.length, html: Boolean(exportFormats.html), markdown: Boolean(exportFormats.markdown) });
   let indexBytes = 0;
   if (exportFormats.markdown) {
-    const md = [`# ${PRODUCT_NAME}`, "", "Source: Codex", "", `Generated: ${generatedAt}`, ""];
+    const md = [`# ${PRODUCT_NAME}`, "", "Source: Codex", "", `Generated: ${generatedAt}`, "", ...(sessionFilter ? [describeSessionFilter(sessionFilter), ""] : [])];
     if (includeDocxColumn) {
       md.push(includeRawColumn ? "| Project | Title | Storage | Started | Markdown | DOCX | Raw |" : "| Project | Title | Storage | Started | Markdown | DOCX |", includeRawColumn ? "| --- | --- | --- | --- | --- | --- | --- |" : "| --- | --- | --- | --- | --- | --- |");
       for (const row of indexRows) md.push(includeRawColumn ? `| ${mdCell(row.project_name || row.project)} | ${mdCell(row.title || row.session_id)} | ${mdCell(row.storage)} | ${formatDerivedTimestamp(row.started_at)} | ${mdLink(row.markdown_file)} | ${mdLink(row.docx_file)} | ${row.raw_export_file ? mdLink(row.raw_export_file) : ""} |` : `| ${mdCell(row.project_name || row.project)} | ${mdCell(row.title || row.session_id)} | ${mdCell(row.storage)} | ${formatDerivedTimestamp(row.started_at)} | ${mdLink(row.markdown_file)} | ${mdLink(row.docx_file)} |`);
@@ -4288,7 +4426,7 @@ async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtec
     indexBytes += Buffer.byteLength(markdownIndex);
   }
   if (exportFormats.html) {
-    const htmlIndex = renderHtmlIndex(indexRows, generatedAt, { assetStore, guardianViews, reducedMetadata: exportProfile === EXPORT_PROFILE.SOURCE_SNAPSHOTS && !exportFormats.docx && !exportFormats.pdf });
+    const htmlIndex = renderHtmlIndex(indexRows, generatedAt, { assetStore, guardianViews, filterNote: sessionFilter ? describeSessionFilter(sessionFilter) : "", reducedMetadata: exportProfile === EXPORT_PROFILE.SOURCE_SNAPSHOTS && !exportFormats.docx && !exportFormats.pdf });
     await writeSeparatedOutputFile(path.join(dir, "index.html"), sourceProtection, (handle) => handle.writeFile(htmlIndex, "utf8"), generation);
     indexBytes += Buffer.byteLength(htmlIndex);
   }
@@ -4302,7 +4440,7 @@ async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtec
   const historyReferenceClosure = rows.map((row) => row.history_reference).filter(Boolean);
   const coverage = createArchiveCoverage(rows, context);
   const manifestSessions = rows.map(({ history_reference: _historyReference, model_history: _modelHistory, model_history_status: _modelHistoryStatus, coverage: _coverage, ...row }) => row);
-  const manifest = `${JSON.stringify({ archive_format_version: ARCHIVE_FORMAT_VERSION, coverage_schema_version: 1, coverage, canonical_representation: "raw_jsonl", canonical_representation_included: copyRaw, export_profile: exportProfile, formats: exportFormats, include_tools: Boolean(includeTools), replacement_history_in_reading_views: exportProfile !== EXPORT_PROFILE.READABLE, replacement_history_source_unchanged: true, session_model_histories: sessionModelHistories, ...(historyReferenceClosure.length ? { history_reference_closure: historyReferenceClosure } : {}), generated_at: generatedAt, codex_home: codexHome, sessions_dir: sessionsDir, archived_sessions_dir: includeArchived ? archivedSessionsDir : "", session_index: sessionIndexPath, path_style: pathStyle, assets_manifest: ASSET_MANIFEST_PATH, asset_occurrences: assetSummary.assetOccurrences, unique_assets: assetSummary.uniqueAssets, unique_asset_bytes: assetSummary.uniqueAssetBytes, deduplicated_asset_bytes_saved: assetSummary.deduplicatedBytesSaved, sessions: manifestSessions }, null, 2)}\n`;
+  const manifest = `${JSON.stringify({ archive_format_version: ARCHIVE_FORMAT_VERSION, coverage_schema_version: 1, coverage, canonical_representation: "raw_jsonl", canonical_representation_included: copyRaw, export_profile: exportProfile, formats: exportFormats, ...(sessionFilter ? { session_filter: sessionFilter } : {}), include_tools: Boolean(includeTools), replacement_history_in_reading_views: exportProfile !== EXPORT_PROFILE.READABLE, replacement_history_source_unchanged: true, session_model_histories: sessionModelHistories, ...(historyReferenceClosure.length ? { history_reference_closure: historyReferenceClosure } : {}), generated_at: generatedAt, codex_home: codexHome, sessions_dir: sessionsDir, archived_sessions_dir: includeArchived ? archivedSessionsDir : "", session_index: sessionIndexPath, path_style: pathStyle, assets_manifest: ASSET_MANIFEST_PATH, asset_occurrences: assetSummary.assetOccurrences, unique_assets: assetSummary.uniqueAssets, unique_asset_bytes: assetSummary.uniqueAssetBytes, deduplicated_asset_bytes_saved: assetSummary.deduplicatedBytesSaved, sessions: manifestSessions }, null, 2)}\n`;
   return manifest;
 }
 
@@ -4656,13 +4794,13 @@ function shortenSessionId(value) {
   return text.length <= 13 ? text : `${text.slice(0, 8)}…${text.slice(-4)}`;
 }
 
-async function writeSummary(dir, rows, context, sourceProtection, generation, assetSummary, logicalProjects) {
+async function writeSummary(dir, rows, context, sourceProtection, generation, assetSummary, logicalProjects, sessionFilter) {
   const { codexHome, sessionsDir, includeArchived, archivedSessionsDir, exportProfile, pathStyle, exportFormats, markdownDirName, copyRaw } = context;
   throwIfExportAborted(context.abortSignal);
   const projects = [...logicalProjects.values()].map((project) => [project.displayPath, project.sessionCount]);
   const activeCount = rows.filter((row) => row.storage === "active").length;
   const archivedCount = rows.filter((row) => row.storage === "archived").length;
-  const lines = [PRODUCT_NAME, "=".repeat(PRODUCT_NAME.length), "", "Source: Codex", `Generated: ${generation?.generatedAt || new Date().toISOString()}`, `Codex home: ${codexHome}`, `Sessions dir: ${sessionsDir}`, `Archived sessions dir: ${includeArchived ? archivedSessionsDir : "disabled"}`, `Export profile: ${exportProfile}`, `Path style: ${pathStyle}`, `Sessions exported: ${rows.length}`, `Active sessions: ${activeCount}`, `Archived sessions: ${archivedCount}`, `Attachment occurrences: ${assetSummary.assetOccurrences}`, `Unique assets: ${assetSummary.uniqueAssets}`, `Unique asset bytes: ${assetSummary.uniqueAssetBytes}`, `Deduplicated asset bytes saved: ${assetSummary.deduplicatedBytesSaved}`, "", "Projects:", ...projects.map(([project, count]) => `- ${project}: ${count}`), "", "Notes:"];
+  const lines = [PRODUCT_NAME, "=".repeat(PRODUCT_NAME.length), "", "Source: Codex", `Generated: ${generation?.generatedAt || new Date().toISOString()}`, `Codex home: ${codexHome}`, `Sessions dir: ${sessionsDir}`, `Archived sessions dir: ${includeArchived ? archivedSessionsDir : "disabled"}`, `Export profile: ${exportProfile}`, `Path style: ${pathStyle}`, `Sessions exported: ${rows.length}`, ...(sessionFilter ? [describeSessionFilter(sessionFilter)] : []), `Active sessions: ${activeCount}`, `Archived sessions: ${archivedCount}`, `Attachment occurrences: ${assetSummary.assetOccurrences}`, `Unique assets: ${assetSummary.uniqueAssets}`, `Unique asset bytes: ${assetSummary.uniqueAssetBytes}`, `Deduplicated asset bytes saved: ${assetSummary.deduplicatedBytesSaved}`, "", "Projects:", ...projects.map(([project, count]) => `- ${project}: ${count}`), "", "Notes:"];
   if (exportFormats.markdown) lines.push(`- ${markdownDirName}/ contains classified, derived reading views.`);
   else if (!exportFormats.docx && !exportFormats.pdf) lines.push("- This profile intentionally does not create human-readable session transcripts; attachment provenance still follows the shared streamed reading selection.");
   if (exportFormats.docx) lines.push("- docx/ contains one deterministic, classified DOCX reading view per exported session.");
@@ -4799,6 +4937,8 @@ Options:
   --session <id>              Export one session by its exact ID from --list-sessions (repeatable).
                               Write --session=<id> for an ID that starts with two hyphens.
   --all                       Export all detected local Codex sessions.
+  --session-filter <name>     With --all or a project: conversations, with-subagents or all (default).
+                              Leaves out sessions that Codex recorded for subagents and Guardian reviews.
   --list                      List recorded path identities, stored variants, counts, bytes and date range.
   --list-sessions             List every detected session with storage, title, project, date and ID.
   --diagnose                  Show scan paths, file counts, incomplete metadata and parser warnings.

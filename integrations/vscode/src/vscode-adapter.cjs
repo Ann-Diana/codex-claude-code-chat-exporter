@@ -59,6 +59,15 @@ const EXPORT_SCOPES = Object.freeze([
   { label: "All Sessions", detail: "Export all local Codex sessions", scope: "all" },
 ]);
 
+// Codex stores subagents and Guardian reviews as sessions of their own. They
+// can far outnumber the conversations, so the user chooses which ones to see.
+const SESSION_FILTERS = Object.freeze([
+  { label: "Conversations only", detail: "Leave out the sessions that Codex created for subagents and Guardian reviews", filter: "conversations", groups: ["conversation"] },
+  { label: "Conversations and subagents", detail: "Leave out Guardian reviews, the automatic approval checks by Codex", filter: "with-subagents", groups: ["conversation", "subagent"] },
+  { label: "Everything", detail: "Every recorded Codex session", filter: "all", groups: ["conversation", "subagent", "guardian-review"] },
+]);
+const SESSION_GROUP_LABELS = Object.freeze({ subagent: "subagent", "guardian-review": "Guardian review" });
+
 const CLAUDE_SCOPES = Object.freeze([
   EXPORT_SCOPES[0],
   { label: "Project from Claude Code history…", detail: "Choose an original recorded working directory", scope: "recorded-project" },
@@ -332,11 +341,16 @@ function createExtensionAdapter(vscode, injected = {}) {
       if (!workspacePath) return null;
     }
     const inventory = await discoverInventoryWithProgress(exporter, codexHome, scope === "sessions");
-    if (scope === "all") return { exporter, codexHome, scopeOptions: { scope: "all" } };
+    if (scope === "all") {
+      const choice = await chooseSessionFilter(inventory.sessions || [], "export", true);
+      return choice ? { exporter, codexHome, scopeOptions: { scope: "all", sessionFilter: choice.filter } } : null;
+    }
     if (scope === "sessions") {
       if (!Array.isArray(inventory.sessions)) throw createAdapterError("PACKAGED_EXPORTER_API_MISSING", "The packaged exporter cannot list single sessions.");
-      const entries = inventory.sessions.map(session => ({
-        ...session, date: session.startedAt, usable: session.selectable,
+      const choice = await chooseSessionFilter(inventory.sessions, "list");
+      if (!choice) return null;
+      const entries = inventory.sessions.filter(session => choice.groups.includes(sessionGroup(session))).map(session => ({
+        ...session, date: session.startedAt, usable: session.selectable, groupLabel: SESSION_GROUP_LABELS[session.group],
         marker: session.ambiguous ? `ID in ${session.projectCount} projects` : session.unresolved ? "conflicting source files" : session.selectable ? "" : "no usable ID",
         // Conflicting sources also stop every project export that includes them.
         refusal: session.ambiguous || session.unresolved ? "Its source files share one ID but cannot be joined." : "Export its project instead.",
@@ -393,6 +407,30 @@ function createExtensionAdapter(vscode, injected = {}) {
     return picked && projects.includes(picked.project) ? picked.project : null;
   }
 
+  function sessionGroup(session) {
+    return Object.hasOwn(SESSION_GROUP_LABELS, session.group) ? session.group : "conversation";
+  }
+
+  // Offers only filters that change the result, and does not ask when all of
+  // them would give the same sessions. For an export of all sessions, the
+  // complete archive comes first, so that confirming quickly loses nothing.
+  async function chooseSessionFilter(sessions, action, everythingFirst = false) {
+    const choices = [];
+    let shown = 0;
+    for (const filter of SESSION_FILTERS) {
+      const count = sessions.filter(session => filter.groups.includes(sessionGroup(session))).length;
+      if (filter.filter !== "all" && (count === shown || count === sessions.length)) continue;
+      choices.push({ ...filter, description: formatSessionCount(count) });
+      shown = count;
+    }
+    if (choices.length === 1) return choices[0];
+    if (everythingFirst) choices.unshift(choices.pop());
+    const picked = await vscode.window.showQuickPick(choices, { placeHolder: `Choose which Codex sessions to ${action}` });
+    if (!choices.includes(picked)) return null;
+    writeDiagnostic("session_filter_selected", { session_filter: picked.filter });
+    return picked;
+  }
+
   // A plain-text list of sessions, newest first. Each entry shows date, time,
   // folder and a short ID long enough to tell entries apart. Every entry is
   // bounded before it is formatted, and the total counts the text actually
@@ -414,7 +452,7 @@ function createExtensionAdapter(vscode, injected = {}) {
       const cwd = typeof session.cwd === "string" ? session.cwd : "";
       const pathStyle = cwd.startsWith("/") ? path.posix : path.win32;
       const title = show(shortenDisplayTitle(session.title));
-      const parts = [formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"];
+      const parts = [...(session.groupLabel ? [session.groupLabel] : []), formatSessionTime(session.date), cwd ? show(pathStyle.basename(cwd) || cwd) : "unknown folder"];
       if (shownIds[index]) parts.push(show(shortIds[index]));
       if (session.marker) parts.push(session.marker);
       const storage = session.projectStorageDir && (!cwd || session.ambiguous) ? ` · project folder ${show(session.projectStorageDir)}` : "";
@@ -763,6 +801,7 @@ function createExtensionAdapter(vscode, injected = {}) {
     }
     const options = {
       scope: scopeOptions.scope,
+      ...(scopeOptions.sessionFilter ? { sessionFilter: scopeOptions.sessionFilter } : {}),
       workspacePath: scopeOptions.workspacePath,
       recordedProjectPath: scopeOptions.recordedProjectPath,
       outputDirectory,
@@ -829,6 +868,7 @@ function createExtensionAdapter(vscode, injected = {}) {
     outputChannel.appendLine(`Export profile: ${configuredProfile}`);
     outputChannel.appendLine(`Output base folder: ${outputDirectory}`);
     if (options.workspacePath) outputChannel.appendLine(`Workspace: ${options.workspacePath}`);
+    if (options.sessionFilter) outputChannel.appendLine(`Session filter: ${options.sessionFilter}`);
 
     try {
       const withProgressStartedAt = performance.now();
