@@ -423,6 +423,32 @@ test("verified asset resolution fails closed for missing and manipulated files",
   }
 });
 
+test("DOCX keeps rows without a cell as text and renders very long styled cells completely", async () => {
+  const texts = async text => {
+    const bytes = await buildDeterministicDocx({ header: createSessionDocumentHeader({ id: "tables" }), messages: [createDocumentMessage({ sessionId: "tables", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text })], resolveAsset: async () => null });
+    const document = xml2js(await (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string"));
+    return { tables: collectElements(document, "w:tbl"), text: elementText(document) };
+  };
+  for (const text of ["|\n|\n| Text |", "|\n|"]) {
+    const { tables, text: rendered } = await texts(text);
+    assert.equal(tables.length, 0);
+    assert.ok(rendered.endsWith(text.replaceAll("\n", "")), rendered);
+  }
+  const words = Array.from({ length: 32000 }, (_, index) => `*a **b${index}`).join(" ");
+  const { tables: [table] } = await texts(`| A |\n|---|\n| ${words} |`);
+  assert.equal(elementText(collectElements(table, "w:tc")[1]), words);
+});
+
+test("DOCX keeps spaces between separately formatted text in a document with links", async () => {
+  const text = "[one](https://example.invalid/1) [two](https://example.invalid/2)\n\n| A |\n|---|\n| **bold** *italic* ***both*** [link](https://example.invalid/3) |";
+  const bytes = await buildDeterministicDocx({ header: createSessionDocumentHeader({ id: "spaces" }), messages: [createDocumentMessage({ sessionId: "spaces", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text })], resolveAsset: async () => null });
+  const document = xml2js(await (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string"), { captureSpacesBetweenElements: true });
+  assert.ok(elementText(document).includes("one (https://example.invalid/1) two (https://example.invalid/2)"));
+  assert.equal(elementText(collectElements(document, "w:tc")[1]), "bold italic both link (https://example.invalid/3)");
+  const styles = collectElements(collectElements(document, "w:tc")[1], "w:r").map(run => [elementText(run), collectElements(run, "w:b").length, collectElements(run, "w:i").length]).filter(([value]) => value.trim());
+  assert.deepEqual(styles.slice(0, 3), [["bold", 1, 0], ["italic", 0, 1], ["both", 1, 1]]);
+});
+
 const TABLE_TEXT = [
   "Before.", "", "| Name | Count | Where |", "|:---|---:|:-:|",
   "| **Ann** | 1 | [docs](https://example.invalid/d) |", "| two<br>lines | 22 | [file](C:\\Private\\secret.txt) |", "", "| Next | table |", "|---|---|", "| a | b |", "", "After.",

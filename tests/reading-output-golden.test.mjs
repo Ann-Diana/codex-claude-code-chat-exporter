@@ -284,6 +284,27 @@ test("version 0.4.0 reference and streaming readers preserve all profile golden 
   }
 });
 
+test("a single Guardian review is grouped like in a complete export unless only later records of a parent disagree", async () => {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "guardian-single-")));
+  const codexHome = path.join(temp, "source");
+  // The first record of these parents is consistent. Only a complete export reads the later one.
+  const laterConflict = ["Parent with inconsistent identity", "Foreign header outside inherited prefix", "Unrelated inherited identity", "Malformed inherited ordinal"];
+  try {
+    const fixtures = (await writeGuardianFixture(codexHome)).filter(fixture => fixture.notice === "encrypted");
+    for (const title of [...laterConflict, "Nested encrypted review", "Conflicting spawn parent", "Cyclic lineage", "Missing intermediate", "Missing root"]) {
+      assert.ok(fixtures.some(fixture => fixture.title === title), title);
+    }
+    for (const fixture of fixtures) {
+      const outputDirectory = path.join(temp, fixture.id);
+      const result = await exportArchive({ codexHome, outputDirectory, scope: "sessions", sessionIds: [fixture.id] });
+      const html = await fs.readFile(result.htmlIndexPath, "utf8");
+      assert.equal(html.includes('<details id="guardian-reviews">'), Boolean(fixture.internal) || laterConflict.includes(fixture.title), fixture.title);
+    }
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
 test("Guardian grouping and empty reading notices follow origin and rendered content in every profile", async () => {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "guardian-reading-")));
   const codexHome = path.join(temp, "source");

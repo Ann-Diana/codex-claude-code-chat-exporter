@@ -4,8 +4,9 @@
 
 - Add **Single Sessions…** for Codex and Claude Code. Search the list, select one or more chats and export only those. Codex sessions marked “no usable ID” can still be exported with their project or with **All Sessions**.
 - Choose which Codex sessions to list or export. Codex stores subagents and Guardian reviews, its automatic approval checks, as sessions of their own. **Single Sessions…** starts with conversations only and labels the other entries; **All Sessions** offers the complete archive first. The index of a filtered export says how many sessions were left out. On the command line, use `--session-filter`.
-- Show Markdown tables as real tables in Word and PDF, with bold and italic text, links and a header row that repeats on every page.
+- Show Markdown tables as real tables in Word and PDF, with bold and italic text, links and a header row that repeats on every page. In a PDF, a header taller than half a page appears only once.
 - List a single exported Guardian review without readable content in its own section of the HTML index, as in a complete export.
+- Keep the space between separately formatted text, such as two links, in Word documents that contain web links.
 - Export single sessions from the command line with `--session <key>`; repeat it for more. Both tools show the exact key with `--list-sessions`, which is new for Claude Code. A Claude Code key can also contain the project folder.
 - Export Codex sessions whose ID is missing or cannot be used in the archive. One such session previously stopped a whole project or all-sessions export. A recorded ID stays visible in the manifest and reading views. Repeating a command-line export into an older archive with such sessions can require a new, empty folder.
 - Find a Codex session ID that appears only later in the file. Identical copies are exported once, and conflicting files with the same ID stop the export.

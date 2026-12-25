@@ -1069,22 +1069,61 @@ function sessionSelectionKey(meta) {
   return recorded && isValidSessionKey(meta.id) ? meta.id : "";
 }
 
-// Codex records subagents and Guardian reviews as sessions of their own. Only
-// their explicit origin counts: anything unclear or contradictory stays a
+// Codex records subagents and Guardian reviews as sessions of their own. Only a
+// complete origin without a contradiction counts. Anything else stays a
 // conversation, so a filter never hides it.
-function sessionGroup(meta) {
-  const thread = typeof meta.threadSource === "string" ? meta.threadSource.trim().toLowerCase() : "";
-  const origin = meta.subagentOrigin || "";
-  if (thread === "user") return SESSION_GROUP.CONVERSATION;
-  if (thread === "guardian_review" ? origin !== "other" : origin === "guardian" && (!thread || thread === "subagent")) return SESSION_GROUP.GUARDIAN_REVIEW;
-  return thread === "subagent" || origin ? SESSION_GROUP.SUBAGENT : SESSION_GROUP.CONVERSATION;
+function sessionGroup({ origin }) {
+  const thread = ownField(origin, "thread_source");
+  if ((thread != null && !usableMetadataIdentifier(thread)) || !hasConsistentParent(origin)) return SESSION_GROUP.CONVERSATION;
+  const groups = SESSION_GROUPS_BY_ORIGIN[subagentOrigin(ownField(origin, "source"))];
+  return Object.hasOwn(groups, thread ?? "") ? groups[thread ?? ""] : SESSION_GROUP.CONVERSATION;
 }
 
-// "guardian" or "other" for the subagent origin in session_meta.source, else "".
+// What thread_source proves together with each result of subagentOrigin. The
+// empty name stands for a session without thread_source.
+const SESSION_GROUPS_BY_ORIGIN = Object.freeze({
+  none: { subagent: SESSION_GROUP.SUBAGENT, guardian_review: SESSION_GROUP.GUARDIAN_REVIEW },
+  guardian: { "": SESSION_GROUP.GUARDIAN_REVIEW, subagent: SESSION_GROUP.GUARDIAN_REVIEW, guardian_review: SESSION_GROUP.GUARDIAN_REVIEW },
+  known: { "": SESSION_GROUP.SUBAGENT, subagent: SESSION_GROUP.SUBAGENT },
+  memory: { "": SESSION_GROUP.SUBAGENT, subagent: SESSION_GROUP.SUBAGENT, memory_consolidation: SESSION_GROUP.SUBAGENT },
+  unknown: { subagent: SESSION_GROUP.SUBAGENT },
+  invalid: {},
+});
+
+// Classifies session_meta.source. Codex writes the name of a client, or an object
+// with one key. "unknown" is a well-formed subagent with a name this version does
+// not know, so it needs thread_source to confirm it.
 function subagentOrigin(source) {
-  const subagent = ownField(source, "subagent");
-  if (subagent == null) return "";
-  return ownField(subagent, "other") === "guardian" && Object.keys(subagent).length === 1 ? "guardian" : "other";
+  if (source == null || usableMetadataIdentifier(source)) return "none";
+  const kind = singleKey(source);
+  if (kind !== "subagent") return kind ? "none" : "invalid";
+  const { subagent } = source;
+  if (typeof subagent === "string") {
+    if (subagent === "memory_consolidation") return "memory";
+    return ["review", "compact"].includes(subagent) ? "known" : usableMetadataIdentifier(subagent) ? "unknown" : "invalid";
+  }
+  const name = singleKey(subagent);
+  if (name === "thread_spawn") return usableMetadataIdentifier(ownField(subagent.thread_spawn, "parent_thread_id")) ? "known" : "invalid";
+  if (name !== "other" || !usableMetadataIdentifier(subagent.other)) return "invalid";
+  return subagent.other === "guardian" ? "guardian" : "unknown";
+}
+
+function singleKey(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const keys = Object.keys(value);
+  return keys.length === 1 ? keys[0] : "";
+}
+
+// The parents that a session names. Codex records the parent of a spawned
+// session twice; older sessions may only have the nested one.
+function namedParents(payload) {
+  const spawn = ownField(ownField(ownField(payload, "source"), "subagent"), "thread_spawn");
+  return [ownField(payload, "parent_thread_id"), ownField(spawn, "parent_thread_id")].filter((parent) => parent != null && parent !== "");
+}
+
+function hasConsistentParent(origin) {
+  const parents = namedParents(origin);
+  return parents.every((parent) => usableMetadataIdentifier(parent) && parent === parents[0] && parent !== ownField(origin, "id"));
 }
 
 // Sources that share a selection key belong together: one conversation among
@@ -1957,8 +1996,7 @@ async function readSessionMeta(file, {
     cwd: "",
     timestamp: "",
     source: "",
-    subagentOrigin: "",
-    recordedIds: null,
+    origin: null,
     threadSource: "",
     parentThreadId: "",
     forkedFromId: "",
@@ -2008,8 +2046,7 @@ async function readSessionMeta(file, {
         meta.cwd = item.payload.cwd || meta.cwd;
         meta.timestamp = item.payload.timestamp || item.timestamp || meta.timestamp;
         meta.source = item.payload.source || meta.source;
-        meta.subagentOrigin = subagentOrigin(item.payload.source);
-        meta.recordedIds = recordedIds(item.payload.id, item.payload.session_id);
+        meta.origin = recordedOrigin(item.payload);
         meta.threadSource = item.payload.thread_source || meta.threadSource;
         meta.parentThreadId = item.payload.parent_thread_id || meta.parentThreadId;
         meta.forkedFromId = item.payload.forked_from_id || meta.forkedFromId;
@@ -2067,8 +2104,6 @@ const DISCOVERY_FIELD_LIMITS = Object.freeze({
   "payload.session_id": 4 * 1024,
   "payload.timestamp": 256,
   "payload.source": 4 * 1024,
-  "payload.source.subagent": 4 * 1024,
-  "payload.source.subagent.other": 4 * 1024,
   "payload.thread_source": 4 * 1024,
   "payload.parent_thread_id": 4 * 1024,
   "payload.forked_from_id": 4 * 1024,
@@ -2123,8 +2158,7 @@ async function readSessionDiscoveryMeta(file, { abortSignal, maxRecordBytes = DI
     timestamp: fields?.timestamp || new Date(Number(before.mtimeMs)).toISOString(),
     recordedLastSessionAt: fields?.timestamp || "",
     source: fields?.source || "",
-    subagentOrigin: fields?.subagentOrigin || "",
-    recordedIds: fields?.type === "session_meta" ? recordedIds(fields.id, fields.sessionId) : null,
+    origin: fields?.type === "session_meta" ? fields.origin : null,
     threadSource: fields?.threadSource || "",
     parentThreadId: fields?.parentThreadId || "",
     forkedFromId: fields?.forkedFromId || "",
@@ -2315,9 +2349,8 @@ async function collectDiscoveryFields(tokens, abortSignal) {
   const keyCounts = new Map(Object.keys(DISCOVERY_FIELD_LIMITS).map((field) => [field, 0]));
   let payloadKeyCount = 0;
   let payloadObjectCount = 0;
-  let subagentKeyCount = 0;
-  let subagentPresent = false;
   let active = null;
+  const originCollector = createOriginCollector();
   for await (const token of tokens) {
     throwIfExportAborted(abortSignal);
     if (token.recordIndex !== 1) break;
@@ -2325,10 +2358,7 @@ async function collectDiscoveryFields(tokens, abortSignal) {
     if (token.type === "key" && field) keyCounts.set(field, keyCounts.get(field) + 1);
     if (token.type === "key" && token.path.length === 1 && token.path[0] === "payload") payloadKeyCount += 1;
     if (token.type === "object_start" && token.path.length === 1 && token.path[0] === "payload") payloadObjectCount += 1;
-    if (tokenAt(token, SUBAGENT_SOURCE_PATH)) {
-      if (token.type === "key") subagentKeyCount += 1;
-      if (token.type !== "null") subagentPresent = true;
-    }
+    originCollector.observe(token);
     if (token.type === "string_start" && field) active = { field, length: 0, overflow: false, parts: [] };
     else if (token.type === "string_chunk" && active?.field === field) {
       active.length += token.value.length;
@@ -2351,7 +2381,7 @@ async function collectDiscoveryFields(tokens, abortSignal) {
     sessionId: single("payload.session_id") || "",
     timestamp: single("payload.timestamp") || "",
     source: single("payload.source") || "",
-    subagentOrigin: !subagentPresent ? "" : subagentKeyCount === 1 && single("payload.source.subagent.other") === "guardian" ? "guardian" : "other",
+    origin: originCollector.origin,
     threadSource: single("payload.thread_source") || "",
     parentThreadId: single("payload.parent_thread_id") || "",
     forkedFromId: single("payload.forked_from_id") || "",
@@ -2364,12 +2394,63 @@ async function collectDiscoveryFields(tokens, abortSignal) {
   };
 }
 
-const SUBAGENT_SOURCE_PATH = "payload.source.subagent";
+// The fields of session_meta that tell where a session comes from.
+const ORIGIN_FIELDS = Object.freeze({
+  id: null, session_id: null, parent_thread_id: null, thread_source: null,
+  source: { subagent: { other: null, thread_spawn: { parent_thread_id: null } } },
+});
+const ORIGIN_TEXT_MAX_CHARS = 4 * 1024;
 
-// Matches the tokens of the value at `path`, and for an object also its keys.
-function tokenAt(token, path) {
-  const tokenPath = token.type === "key" ? token.path.slice(0, -1) : token.path;
-  return tokenPath.length === 3 && tokenPath.join(".") === path;
+function recordedOrigin(payload) {
+  return Object.fromEntries(Object.keys(ORIGIN_FIELDS).map((field) => [field, ownField(payload, field)]));
+}
+
+// Rebuilds the origin fields from the tokens of the first record, so discovery
+// and complete reading judge the same values. Other keys below "source" only
+// leave a mark that they exist. A repeated key and a text above the limit become
+// `false`, which no rule accepts.
+function createOriginCollector() {
+  const origin = {};
+  const repeated = new Set();
+  let text = null;
+  // The object that holds the last key of the path, if the path leads to an origin field.
+  const holderOf = (tokenPath) => {
+    if (tokenPath.length < 2 || tokenPath[0] !== "payload") return null;
+    let holder = origin;
+    let fields = ORIGIN_FIELDS;
+    for (const key of tokenPath.slice(1, -1)) {
+      if (!fields || !Object.hasOwn(fields, key) || !Object.hasOwn(holder, key)) return null;
+      holder = holder[key];
+      fields = fields[key];
+      if (!holder || typeof holder !== "object" || Array.isArray(holder)) return null;
+    }
+    return fields && { holder, isKnown: Object.hasOwn(fields, tokenPath.at(-1)) };
+  };
+  return {
+    origin,
+    observe({ type, path: tokenPath, value }) {
+      const found = holderOf(tokenPath);
+      if (!found) return;
+      const { holder, isKnown } = found;
+      const key = tokenPath.at(-1);
+      if (!isKnown) {
+        if (holder !== origin) holder.unrecognized = true;
+        return;
+      }
+      const field = tokenPath.join("\0");
+      if (type === "key") {
+        if (Object.hasOwn(holder, key)) repeated.add(field);
+        holder[key] = false;
+      } else if (repeated.has(field)) return;
+      else if (type === "string_start") text = "";
+      else if (type === "string_chunk") {
+        if (text !== null) text = text.length + value.length > ORIGIN_TEXT_MAX_CHARS ? null : text + value;
+      } else if (type === "string_end") holder[key] = text ?? false;
+      else if (type === "object_start") holder[key] = {};
+      else if (type === "array_start") holder[key] = [];
+      else if (["number", "boolean", "null"].includes(type)) holder[key] = value;
+    },
+  };
 }
 
 function discoveryFieldForPath(tokenPath) {
@@ -2410,6 +2491,7 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
   const id = ownField(payload, "id");
   const secondaryId = ownField(payload, "session_id");
   const parentId = ownField(payload, "parent_thread_id");
+  const parents = namedParents(payload);
   const { sessionId } = evidence;
   const source = ownField(payload, "source");
   const subagent = ownField(source, "subagent");
@@ -2424,8 +2506,7 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
     && id === evidence.parentId && usableMetadataIdentifier(secondaryId) && secondaryId === evidence.secondaryId) {
     return;
   }
-  for (const parent of [parentId, spawnParent]) {
-    if (parent == null || parent === "") continue;
+  for (const parent of parents) {
     if (!usableMetadataIdentifier(parent) || parent === sessionId || (evidence.parentId && evidence.parentId !== parent)) {
       evidence.identityConflict = true;
       return;
@@ -2436,7 +2517,7 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
   if (id != null && id !== sessionId) evidence.identityConflict = true;
   if (secondaryId != null) {
     if (!usableMetadataIdentifier(secondaryId) || (evidence.secondaryId && evidence.secondaryId !== secondaryId)
-      || (secondaryId !== sessionId && (id !== sessionId || !usableMetadataIdentifier(parentId)))) {
+      || (secondaryId !== sessionId && (id !== sessionId || !parents.length))) {
       evidence.identityConflict = true;
       return;
     }
@@ -2455,10 +2536,6 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
   } else {
     evidence.conflicting = true;
   }
-}
-
-function recordedIds(id, sessionId) {
-  return Object.freeze({ id, sessionId });
 }
 
 // Origins by session ID. A parent that is not part of the export counts with the
@@ -2492,9 +2569,7 @@ function createGuardianOrigin(sessionId) {
 
 function discoveredOrigin(entry) {
   const origin = createGuardianOrigin(entry.id);
-  if (entry.recordedIds) {
-    observeGuardianOrigin(origin, { payload: { id: entry.recordedIds.id || undefined, session_id: entry.recordedIds.sessionId || undefined, parent_thread_id: entry.parentThreadId || undefined } }, 1);
-  }
+  if (entry.origin) observeGuardianOrigin(origin, { payload: entry.origin }, 1);
   return origin;
 }
 

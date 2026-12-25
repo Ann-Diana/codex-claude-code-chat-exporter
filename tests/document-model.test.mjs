@@ -585,6 +585,23 @@ test("text that is no complete table stays unchanged text", () => {
   assert.deepEqual(followed.map(block => block.kind), [DOCUMENT_BLOCK_KIND.TABLE, DOCUMENT_BLOCK_KIND.LIST, DOCUMENT_BLOCK_KIND.HEADING]);
 });
 
+test("rows without a cell never form a table", () => {
+  const kinds = lines => tableMessage(lines).blocks.map(block => block.kind);
+  for (const lines of [
+    ["|", "|", "| Text |"], ["|", "|"], ["|"], ["|", "|", "|", "|"], ["  |", "|  "], ["|  ", "  |  ", "| Text |"], ["|\t", "|\t"], ["||", "||"], ["| |", "| |", "| Text |"],
+    ["|", "|---|", "| Text |"], ["Text", "|", "|", "Text"], ["|", "| Text |"],
+  ]) {
+    const { blocks } = tableMessage(lines);
+    assert.equal(blocks.some(block => block.kind === DOCUMENT_BLOCK_KIND.TABLE), false, JSON.stringify(lines));
+    assert.equal(blocks.map(block => block.inlines.map(inlineDisplayText).join("")).join("\n"), lines.join("\n"));
+  }
+  for (const lines of [["| A |", "|---|", "| Text |"], ["|A|", "|-|", "|Text|"], ["A |", "--- |", "Text |"], ["  | A |  ", " | :-: | ", "| Text"]]) {
+    assert.deepEqual(kinds(lines), [DOCUMENT_BLOCK_KIND.TABLE], lines[0]);
+    assert.deepEqual(tableText(tableMessage(lines).blocks[0]), [["A"], ["Text"]]);
+  }
+  assert.deepEqual(kinds(["|", "|", "", "| A |", "|---|", "| Text |"]), [DOCUMENT_BLOCK_KIND.PARAGRAPH, DOCUMENT_BLOCK_KIND.TABLE]);
+});
+
 test("table cells keep escaped bars, code, links and line breaks, and show bold and italic", () => {
   const { blocks: [table] } = tableMessage([
     "| A | B |", "|---|---|",
@@ -624,9 +641,12 @@ test("large or hostile tables are parsed in linear time without losing text", ()
   const started = Date.now();
   const rows = tableMessage(["| a | b |", "|---|---|", ...Array(20000).fill("| 1 | 2 |")]).blocks[0].rows;
   assert.equal(rows.length, 20001);
-  for (const cell of ["*a **b ".repeat(20000), "`".repeat(60000), "[".repeat(60000), "<br".repeat(30000), "\\".repeat(60000)]) {
+  for (const cell of ["*a **b ".repeat(20000), "*a **b ".repeat(32000), "*a **b ".repeat(200000), "`".repeat(60000), "[".repeat(60000), "<br".repeat(30000), "\\".repeat(60000)]) {
     const { blocks: [table] } = tableMessage(["| a | b |", "|---|---|", `| 1 | ${cell}`]);
     assert.equal(tableText(table)[1][1], cell.trimEnd());
   }
+  const [, [, styled]] = tableMessage(["| a | b |", "|---|---|", `| 1 | ${"**b** *i* ".repeat(100000)}|`]).blocks[0].rows;
+  assert.equal(styled.inlines.length, 399999);
+  assert.equal(cellText(styled), "b i ".repeat(100000).trimEnd());
   assert.ok(Date.now() - started < 15000);
 });
