@@ -1191,6 +1191,41 @@ test("two sources with the same numeric ID do not block another session", async 
   } finally { await home.cleanup(); }
 });
 
+test("a timestamp that is not text blocks no list, picker or export", async () => {
+  // Each place reaches another sort: the inventory and the index of the archive.
+  const damagedRows = (id, place, value) => sessionRows(id, renamedPath, `${id} answer.`).map((row, index) => place === "session"
+    ? (index ? row : { ...row, payload: { ...row.payload, timestamp: value } })
+    : { ...row, timestamp: value });
+  for (const [place, values] of [["session", [17, 1785578400000]], ["records", [17, true, { a: 1 }]]]) {
+    for (const value of values) {
+      // Damaged files before, between and after the others: the order decides which one a sort asks first.
+      const home = await sessionHome({
+        "rollout-a.jsonl": damagedRows("damaged-a", place, value),
+        "rollout-b.jsonl": sessionRows("session-b", oldPath, "B."),
+        "rollout-c.jsonl": damagedRows("damaged-c", place, value),
+        "rollout-d.jsonl": sessionRows("session-d", oldPath, "D."),
+        "rollout-e.jsonl": damagedRows("damaged-e", place, value),
+      });
+      const label = `${place} ${JSON.stringify(value)}`;
+      const all = ["damaged-a", "damaged-c", "damaged-e", "session-b", "session-d"];
+      try {
+        assert.equal(Object.keys(await home.listed()).length, 5, label);
+        assert.deepEqual((await home.inventory()).filter(session => session.selectable).map(session => session.sessionId).sort(), all, label);
+        for (const [name, selection, expected] of [
+          ["single", { scope: "sessions", sessionIds: ["session-b"] }, ["session-b"]],
+          ["damaged", { scope: "sessions", sessionIds: ["damaged-a"] }, ["damaged-a"]],
+          ["project", { scope: "recorded-project", recordedProjectPath: oldPath }, ["session-b", "session-d"]],
+          ["all", { scope: "all" }, all],
+          ["filtered", { scope: "all", sessionFilter: "conversations", exportProfile: "readable" }, all],
+        ]) {
+          const { manifestPath } = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, name), ...selection });
+          assert.deepEqual(JSON.parse(await fs.readFile(manifestPath, "utf8")).sessions.map(session => session.session_id).sort(), expected, `${label} ${name}`);
+        }
+      } finally { await home.cleanup(); }
+    }
+  }
+});
+
 test("a single nested Guardian review without content is grouped like in a complete export", async () => {
   const id = n => `eeeeeeee-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const [root, middle, review, orphan, disputed, twinParent, twinReview] = [1, 2, 3, 4, 5, 6, 7].map(id);
