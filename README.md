@@ -27,6 +27,13 @@ Markdown, HTML, DOCX and PDF follow the same selected session content in the sam
 
 > Unofficial project. Not affiliated with, endorsed by or supported by OpenAI or Anthropic.
 
+## What sets it apart
+
+- **Word and PDF in one export.** Turn local Codex and Claude Code chats into editable Word documents and searchable PDFs in one step, with formatted tables and clickable web links.
+- **Focus on your conversations.** Codex stores subagents and Guardian reviews, its automatic approval checks, as separate sessions. Leave them out with one choice. The index of a filtered All Sessions export shows how many sessions were left out.
+- **Clear about missing IDs.** If a Codex session has no usable ID, the list marks it instead of hiding it. You can still export it with its project or with All Sessions.
+- **Included in a curated list.** The exporter is part of [Awesome Codex CLI](https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management), a curated collection of tools and resources for Codex.
+
 ## Requirements
 
 Choose a source with local Codex or Claude Code session data. The Windows launcher reads Codex sessions.
