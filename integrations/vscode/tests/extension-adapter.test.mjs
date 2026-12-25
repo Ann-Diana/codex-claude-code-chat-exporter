@@ -2924,10 +2924,10 @@ for (const allow of [false, true]) {
   const corePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "bin", "export-codex-project-chats.mjs");
   const codexCore = await import(pathToFileURL(corePath).href);
   const otherWorkspace = path.join(temp, "single-session-other-workspace");
-  async function writeCodexSession(home, name, id, cwd, at) {
+  async function writeCodexSession(home, name, id, cwd, at, origin = {}) {
     const dir = path.join(home, "sessions", "2026", "09", "01");
     await fsp.mkdir(dir, { recursive: true });
-    const meta = { cwd, timestamp: at };
+    const meta = { cwd, timestamp: at, ...origin };
     if (id) meta.id = id;
     const rows = [
       { type: "session_meta", timestamp: at, payload: meta },
@@ -2982,6 +2982,93 @@ for (const allow of [false, true]) {
     return { shown, results, fake, outcome };
   }
   const bySession = (items, id) => items.find(item => item.session.sessionId === id);
+
+  {
+    // Subagents and Guardian reviews are recorded as sessions of their own. A
+    // preset filter comes before the list and before an export of all sessions.
+    const groupHome = path.join(temp, "session-group-codex-home");
+    const subagent = { thread_source: "subagent", source: { subagent: { thread_spawn: { parent_thread_id: "talk" } } } };
+    const guardian = { thread_source: "guardian_review", source: { subagent: { other: "guardian" } } };
+    await writeCodexSession(groupHome, "rollout-talk.jsonl", "talk", oneWorkspace, "2026-09-01T10:00:00.000Z");
+    await writeCodexSession(groupHome, "rollout-helper.jsonl", "helper", oneWorkspace, "2026-09-02T10:00:00.000Z", subagent);
+    await writeCodexSession(groupHome, "rollout-check-1.jsonl", "check-1", oneWorkspace, "2026-09-03T10:00:00.000Z", guardian);
+    await writeCodexSession(groupHome, "rollout-check-2.jsonl", "check-2", oneWorkspace, "2026-09-04T10:00:00.000Z", guardian);
+    const guardianOnlyHome = path.join(temp, "session-group-mixed-home");
+    await writeCodexSession(guardianOnlyHome, "rollout-talk.jsonl", "talk", oneWorkspace, "2026-09-01T10:00:00.000Z");
+    await writeCodexSession(guardianOnlyHome, "rollout-check-1.jsonl", "check-1", oneWorkspace, "2026-09-03T10:00:00.000Z", guardian);
+
+    const plainHome = path.join(temp, "session-group-plain-home");
+    await writeCodexSession(plainHome, "rollout-talk.jsonl", "talk", oneWorkspace, "2026-09-01T10:00:00.000Z");
+
+    async function runFiltered(scope, filter, codexHome = groupHome, onPick = items => items) {
+      const questions = [];
+      const requested = [];
+      const results = [];
+      let sessions;
+      const fake = createFakeVscode({
+        config: { codexHome, outputDirectory: path.join(temp, "session-group-output") }, workspaceFolders: [folder(oneWorkspace)],
+        quickPickSelector(items, options) {
+          if (options?.placeHolder === "Choose a conversation source") return items.find(item => item.source === "codex");
+          if (options?.placeHolder === "Choose what to export") return items.find(item => item.scope === scope);
+          if (options?.placeHolder?.startsWith("Choose which Codex sessions to ")) {
+            questions.push({ placeHolder: options.placeHolder, choices: items.map(item => [item.label, item.description]) });
+            return typeof filter === "string" ? items.find(item => item.label === filter) : filter;
+          }
+          if (options?.canPickMany) {
+            sessions = items;
+            return onPick(items);
+          }
+          return items[0];
+        },
+      });
+      const adapter = createExtensionAdapterCore(fake.vscode, { loadExporter: async () => ({ ...codexCore, async exportArchive(options) {
+        requested.push(options.sessionFilter);
+        const result = await codexCore.exportArchive(options);
+        results.push(result);
+        return result;
+      } }) });
+      const context = createContext(temp);
+      await adapter.activate(context);
+      await fake.registered.get(COMMANDS.exportMenu)();
+      return { questions, sessions, requested, results, fake };
+    }
+
+    const single = await runFiltered("sessions", "Conversations only");
+    assert.deepEqual(single.questions, [{ placeHolder: "Choose which Codex sessions to list", choices: [["Conversations only", "1 session"], ["Conversations and subagents", "2 sessions"], ["Everything", "4 sessions"]] }]);
+    assert.deepEqual(single.sessions.map(item => item.session.sessionId), ["talk"]);
+    assert.deepEqual(single.requested, [undefined], "the filter shortens the list and does not restrict the chosen sessions again");
+    const everything = await runFiltered("sessions", "Everything", groupHome, items => [items.find(item => item.session.sessionId === "check-1")]);
+    assert.deepEqual(everything.sessions.map(item => item.session.sessionId), ["check-2", "check-1", "helper", "talk"]);
+    assert.match(everything.sessions[1].description, /^Guardian review · 2026-09-03 /);
+    assert.match(everything.sessions[2].description, /^subagent · 2026-09-02 /);
+    assert.doesNotMatch(everything.sessions[3].description, /subagent|Guardian/);
+    assert.deepEqual(everything.results[0].rows.map(row => row.session_id), ["check-1"]);
+
+    const all = await runFiltered("all", "Conversations only");
+    assert.deepEqual(all.questions, [{ placeHolder: "Choose which Codex sessions to export", choices: [["Everything", "4 sessions"], ["Conversations only", "1 session"], ["Conversations and subagents", "2 sessions"]] }]);
+    assert.deepEqual(all.requested, ["conversations"]);
+    assert.equal(all.results[0].exportedSessionCount, 1);
+    assert.deepEqual(all.results[0].sessionFilter.left_out, { subagents: 1, guardian_reviews: 2 });
+    assert.ok(all.fake.output.includes("Session filter: conversations"));
+    const complete = await runFiltered("all", "Everything");
+    assert.equal(complete.results[0].exportedSessionCount, 4);
+    assert.equal(complete.results[0].sessionFilter, undefined);
+
+    const mixed = await runFiltered("sessions", "Conversations only", guardianOnlyHome);
+    assert.deepEqual(mixed.questions[0].choices, [["Conversations only", "1 session"], ["Everything", "2 sessions"]], "a filter that changes nothing is not offered");
+    for (const scope of ["sessions", "all"]) {
+      const cancelled = await runFiltered(scope, undefined);
+      assert.equal(cancelled.questions.length, 1);
+      assert.equal(cancelled.sessions, undefined);
+      assert.deepEqual(cancelled.requested, [], "closing the filter starts no export");
+      assert.deepEqual(cancelled.fake.messages.filter(message => message.type === "error"), []);
+      const forged = await runFiltered(scope, { label: "Everything", filter: "all", groups: [] });
+      assert.deepEqual(forged.requested, [], "only an offered filter counts");
+      const plain = await runFiltered(scope, "Everything", plainHome);
+      assert.deepEqual(plain.questions, [], "without subagents and Guardian reviews there is no question");
+      assert.equal(plain.results[0].exportedSessionCount, 1);
+    }
+  }
 
   const picked = await runCodex(items => [bySession(items, "single-a")]);
   assert.equal(picked.shown.options.title, "Choose Codex sessions");

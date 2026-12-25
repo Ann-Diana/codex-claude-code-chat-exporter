@@ -67,9 +67,11 @@ async function captureRenderedPdfFragments(options) {
       return originalLink.call(this, left, top, width, height, target, options);
     };
     let matrixY;
+    let slant = 0;
     this.addContent = function captureContent(command) {
       const tokens = String(command).split(" ");
       if (tokens.length === 7 && tokens[6] === "Tm") matrixY = Number(tokens[5]);
+      if (tokens.length === 7 && tokens[6] === "cm" && Number(tokens[2])) slant = Number(tokens[2]);
       return originalAddContent.call(this, command);
     };
     try {
@@ -89,6 +91,7 @@ async function captureRenderedPdfFragments(options) {
           fontSize: this._fontSize,
           lineHeight: this.currentLineHeight(true),
           requestedBaseline: textOptions.baseline,
+          slant,
           links,
         });
       }
@@ -672,4 +675,139 @@ test("Poppler parses, extracts, and renders the representative multi-page PDF", 
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
+});
+
+test("PDF tables keep rows together, align cells and link only the linked text", async () => {
+  const target = "https://example.invalid/d";
+  const { bytes, fragments } = await captureSyntheticLayout([
+    "BEFORE", "", "| LEFT | RIGHT | CENTER |", "|:---|---:|:-:|", `| **BOLD** and *ITALIC* | R1 | [DOCS](${target}) |`, "| ONE<br>TWO | R22 | [FILE](C:\\Private\\secret.txt) |", "", "AFTER",
+  ].join("\n"));
+  const at = marker => fragmentContaining(fragments, marker);
+  assert.equal(at("LEFT").font, "NotoSans-Bold");
+  assert.equal(at("BOLD").font, "NotoSans-Bold");
+  assert.equal(at("ITALIC").font, "NotoSans-Italic");
+  assert.equal(at("R1").top, at("BOLD").top, "cells of one row start on the same line");
+  assert.ok(at("R22").x < at("R1").x, "right-aligned numbers end at the same edge");
+  assert.equal(at("ONE").x, at("TWO").x);
+  assertLineMarkersDoNotOverlap(fragments, ["BEFORE", "LEFT", "BOLD", "ONE", "TWO", "AFTER"]);
+  const linked = fragments.filter(fragment => fragment.links.length);
+  assert.equal(linked.map(fragment => fragment.text).join("").replaceAll(" ", ""), `DOCS(${target})`);
+  assert.ok(linked.every(fragment => fragment.links[0].target === target && fragment.links[0].width > 0));
+  assert.equal(fragments.some(fragment => fragment.text.includes("Private")), false);
+  await validateCanonicalPdf(bytes);
+});
+
+test("PDF tables repeat the header on each page and split only rows taller than a page", async () => {
+  const rows = Array.from({ length: 80 }, (_, index) => `| N${index}N | ${"word ".repeat(30)}E${index}E |`);
+  const words = Array.from({ length: 2500 }, (_, index) => `w${index}w`);
+  const { fragments } = await captureSyntheticLayout(["| HEADA | HEADB |", "|---|---|", ...rows, `| LONG | ${words.join(" ")} |`, "| LAST | row |", "", "AFTER"].join("\n"));
+  const pages = new Set(fragments.map(fragment => fragment.pageIndex));
+  const headers = fragments.filter(fragment => fragment.text.includes("HEADA"));
+  assert.ok(pages.size > 3);
+  assert.deepEqual(headers.map(header => header.pageIndex), [...pages].sort((a, b) => a - b), "every page of the table starts with the header");
+  for (const index of rows.keys()) {
+    assert.equal(fragmentContaining(fragments, `N${index}N`).pageIndex, fragmentContaining(fragments, `E${index}E`).pageIndex, `row ${index} stays on one page`);
+  }
+  const text = fragments.map(fragment => fragment.text).join(" ");
+  assert.deepEqual(text.match(/w\d+w/gu), words, "a split row keeps every word in order");
+  for (const fragment of fragments) if (!/^Page/u.test(fragment.text)) assert.ok(fragment.top + 13 <= 841.89 - 60 + 0.01, "table text never runs into the footer");
+  assert.ok(fragmentContaining(fragments, "AFTER").pageIndex >= fragmentContaining(fragments, "LAST").pageIndex);
+});
+
+const lineCell = (prefix, count) => Array.from({ length: count }, (_, index) => `${prefix}${index}${prefix}`).join("<br>");
+const tablePages = fragments => {
+  const pages = [];
+  for (const fragment of fragments) if (!/^Page \d/u.test(fragment.text)) (pages[fragment.pageIndex] ??= []).push(fragment);
+  return Array.from(pages, page => page || []);
+};
+const linesOf = (fragments, prefix) => fragments.map(fragment => fragment.text).join(" ").match(new RegExp(`${prefix}\\d+${prefix}`, "gu")) || [];
+const assertInsidePages = fragments => {
+  for (const fragment of fragments) if (!/^Page \d/u.test(fragment.text)) assert.ok(fragment.top >= 54 - 0.01 && fragment.top + 13 <= 841.89 - 60 + 0.01, `${fragment.text} stays inside the page`);
+};
+
+test("a PDF table header never stays alone at the end of a page", async () => {
+  // Page height below the header: 53 lines. Rows up to that size move together with the header.
+  for (const [before, rowLines] of [[0, 46], [0, 1], [0, 53], [0, 54], [0, 200], [30, 1], [30, 46], [30, 200], [36, 3], [40, 1], [40, 200], [43, 20], [44, 1], [45, 54], [46, 1], [47, 46]]) {
+    const label = `${before} lines before, ${rowLines} lines in the first row`;
+    const { fragments } = await captureSyntheticLayout([Array.from({ length: before }, (_, index) => `F${index}F`).join("\n"), "", "| HEADA |", "|---|", `| ${lineCell("R", rowLines)} |`, "| LAST |", "", "AFTER"].join("\n"));
+    const pages = tablePages(fragments);
+    assert.ok(pages.every(page => page.length), `${label}: no empty page`);
+    for (const page of pages) {
+      const header = page.findIndex(fragment => fragment.text.includes("HEADA"));
+      if (header < 0) continue;
+      const following = page.slice(header + 1);
+      assert.ok(linesOf(following, "R").length >= Math.min(3, rowLines) || following.some(fragment => /R\d+R|LAST/u.test(fragment.text)), `${label}: rows follow each header`);
+    }
+    const first = pages.find(page => page.some(fragment => fragment.text.includes("HEADA")));
+    const started = linesOf(first, "R").length;
+    if (rowLines <= 53) assert.equal(started, rowLines, `${label}: the first row stays whole below its header`);
+    else assert.ok(started >= 3, `${label}: the header keeps a part of the oversized row`);
+    assert.deepEqual(linesOf(fragments, "R"), Array.from({ length: rowLines }, (_, index) => `R${index}R`), label);
+    assertInsidePages(fragments);
+  }
+});
+
+test("PDF tables repeat tall headers while half of the page is left for rows", async () => {
+  for (const [headerLines, repeated] of [[1, true], [13, true], [14, true], [20, true], [27, true], [28, false], [45, false], [53, false], [54, false], [55, false], [56, false], [130, false]]) {
+    const rows = Array.from({ length: 80 }, (_, index) => `| N${index}N | V${index}V |`);
+    const { bytes, fragments } = await captureSyntheticLayout([`| ${lineCell("H", headerLines)} | HEADB |`, "|---|---|", ...rows, `| ${lineCell("L", 70)} | end |`, "", "AFTER"].join("\n"));
+    const pages = tablePages(fragments);
+    assert.ok(pages.every(page => page.length), `${headerLines}: no empty page`);
+    const withRows = pages.filter(page => linesOf(page, "N").length || linesOf(page, "L").length);
+    const header = Array.from({ length: headerLines }, (_, index) => `H${index}H`);
+    assert.ok(withRows.length > 2, String(headerLines));
+    if (repeated) for (const page of withRows) assert.deepEqual(linesOf(page, "H"), header, `${headerLines}: complete header on every page with rows`);
+    else assert.deepEqual(linesOf(fragments, "H"), header, `${headerLines}: the header is shown once and complete`);
+    assert.ok(linesOf(pages[pages.findLastIndex(page => linesOf(page, "H").length)], "[NL]").length, `${headerLines}: rows follow the end of the header`);
+    assert.deepEqual(linesOf(fragments, "N"), rows.map((_, index) => `N${index}N`));
+    assert.deepEqual(linesOf(fragments, "V"), rows.map((_, index) => `V${index}V`));
+    assert.deepEqual(linesOf(fragments, "L"), Array.from({ length: 70 }, (_, index) => `L${index}L`));
+    assert.ok(pages.length < 9, `${headerLines}: ${pages.length} pages`);
+    assertInsidePages(fragments);
+    validateCanonicalPdf(bytes);
+  }
+});
+
+test("PDF table cells show bold, italic and both together, also in the header", async () => {
+  const { bytes, fragments } = await captureSyntheticLayout([
+    "| HEAD | *HEADITALIC* | ***HEADBOTH*** |", "|---|---|---|", "| PLAIN **BOLD** *ITALIC* ***BOTH*** END | ***[LINKED](https://example.invalid/d)*** | **OUTER *INNER* REST** |",
+  ].join("\n"));
+  const style = marker => { const { font, slant } = fragmentContaining(fragments, marker); return [font, slant !== 0]; };
+  const [plain, bold, italic, both] = [["NotoSans-Regular", false], ["NotoSans-Bold", false], ["NotoSans-Italic", false], ["NotoSans-Bold", true]];
+  for (const [marker, expected] of Object.entries({ PLAIN: plain, BOLD: bold, ITALIC: italic, BOTH: both, END: plain, LINKED: both, OUTER: bold, INNER: both, REST: bold })) {
+    const matches = fragments.filter(fragment => fragment.text.trim().split(" ")[0] === marker);
+    assert.equal(matches.length, 1, marker);
+    assert.deepEqual([matches[0].font, matches[0].slant !== 0], expected, marker);
+  }
+  assert.deepEqual([style("HEADITALIC"), style("HEADBOTH")], [both, both], "italic stays visible in the bold header");
+  const row = ["PLAIN", "BOLD", "ITALIC", "BOTH", "END"].map(marker => fragments.find(fragment => fragment.text.trim() === marker));
+  assert.equal(new Set(row.map(fragment => fragment.baseline)).size, 1);
+  const pageContent = inflatedPdfStreams(bytes).join("\n");
+  const slanted = fragments.filter(fragment => fragment.slant).length;
+  // Upright glyphs leaning to the right, like the italic face with its angle of 12 degrees.
+  assert.equal(pageContent.match(/^1 0 -0\.2125\d* 1 \S+ 0 cm$/gmu)?.length, slanted, "the written page slants exactly these pieces");
+});
+
+test("PDF keeps rows without a cell as text and renders very long styled cells completely", async () => {
+  const barred = (await captureSyntheticLayout("| A | B |\n|---|---|\n| apple | banana |\n|\nAfter")).fragments.map(fragment => fragment.text);
+  assert.deepEqual(barred.slice(barred.indexOf("banana") + 1, barred.indexOf("After") + 1), ["|", "After"]);
+  for (const text of ["|\n|\n| Text |", "|\n|"]) {
+    const { fragments } = await captureSyntheticLayout(`START\n\n${text}\n\nSTOP`);
+    const texts = fragments.map(fragment => fragment.text);
+    assert.deepEqual(texts.slice(texts.indexOf("START") + 1, texts.indexOf("STOP")), text.split("\n"));
+  }
+  const words = Array.from({ length: 32000 }, (_, index) => `*a **b${index}`);
+  const { fragments } = await captureSyntheticLayout(`| A |\n|---|\n| ${words.join(" ")} |`);
+  assert.deepEqual(fragments.map(fragment => fragment.text).join(" ").match(/\*\*b\d+/gu), words.map(word => word.slice(3)));
+});
+
+test("words in PDF table cells break only when they are wider than the cell", async () => {
+  const long = Array.from({ length: 40 }, (_, index) => `x${index}Straße👍`).join("");
+  const { fragments } = await captureSyntheticLayout(["| STATUS | Text | Ende |", "|---|---|---|", `| OFFEN | ${long} | WARTET |`, `| OK | ${"Wort ".repeat(80)}| nein |`].join("\n"));
+  for (const marker of ["STATUS", "OFFEN", "WARTET", "Ende"]) fragmentContaining(fragments, marker);
+  const row = fragmentContaining(fragments, "OFFEN");
+  const next = fragmentContaining(fragments, "OK");
+  const cell = fragments.filter(fragment => fragment.top >= row.top && fragment.top < next.top && !/OFFEN|WARTET|^Page/u.test(fragment.text));
+  assert.ok(new Set(cell.map(fragment => fragment.top)).size > 3, "the long word continues on further lines");
+  assert.equal(cell.map(fragment => fragment.text).join(""), long, "no character is lost");
 });

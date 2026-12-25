@@ -81,6 +81,7 @@ Relevant top-level fields include:
 - `canonical_representation_included`: whether this export contains the canonical Raw JSONL snapshots.
 - `export_profile`: `complete`, `readable`, or `source-snapshots`.
 - `formats`: explicit format flags. Deduplicated embedded attachments are always enabled; `docx` or `pdf` is true only after its explicit format selection.
+- `session_filter`: only in an export with an active session filter. `name` is `conversations` or `with-subagents`; `left_out` counts the source sessions left out as `subagents` and `guardian_reviews`.
 - `generated_at`: export timestamp.
 - `codex_home`, `sessions_dir`, `archived_sessions_dir`, and `session_index`: local diagnostic paths.
 - `path_style`: `short` or `readable`.

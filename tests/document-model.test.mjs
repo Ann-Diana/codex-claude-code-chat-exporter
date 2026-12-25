@@ -11,12 +11,15 @@ import {
   DOCUMENT_BLOCK_KIND,
   DOCUMENT_ROLE,
   MAX_DOCUMENT_LINK_TARGET_LENGTH,
+  MAX_TABLE_COLUMNS,
   MAX_TITLE_SOURCE_LENGTH,
   classifyLinkTarget,
   createDocumentMessage,
   createSessionDocumentHeader,
   deriveDocumentTitle,
+  inlineDisplayText,
   shortenTitle,
+  tableColumnShares,
 } from "../lib/document-model.mjs";
 import { DOCUMENT_TITLE_CASES, LOCAL_TARGET_MARKERS, unicodeTitleCases } from "./fixtures/document-titles.mjs";
 
@@ -544,4 +547,113 @@ test("document titles hide the link targets that the message text hides", () => 
     assert.equal(actual, title, name);
     for (const marker of LOCAL_TARGET_MARKERS) assert.ok(!actual.includes(marker), name);
   }
+});
+
+function tableMessage(text, options = {}) {
+  return createDocumentMessage({ sessionId: "tables", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text: Array.isArray(text) ? text.join("\n") : text, ...options });
+}
+const cellText = cell => cell.inlines.map(inlineDisplayText).join("");
+const tableText = table => table.rows.map(row => row.map(cellText));
+
+test("Markdown tables become table blocks with alignment and complete rows", () => {
+  const { blocks } = tableMessage([
+    "Before", "| Name | Count | Note |", "|:---|---:|:-:|", "| a | 1 | x |", "| short |", "| b | 2 | y | extra |", "c | 3 | z", "After",
+  ]);
+  assert.deepEqual(blocks.map(block => block.kind), [DOCUMENT_BLOCK_KIND.PARAGRAPH, DOCUMENT_BLOCK_KIND.TABLE, DOCUMENT_BLOCK_KIND.PARAGRAPH]);
+  const table = blocks[1];
+  assert.deepEqual(table.alignments, ["left", "right", "center"]);
+  assert.deepEqual(tableText(table), [
+    ["Name", "Count", "Note"], ["a", "1", "x"], ["short", "", ""], ["b", "2", "y | extra"], ["c", "3", "z"],
+  ], "missing cells stay empty and surplus text stays visible");
+  assert.ok(Object.isFrozen(table) && Object.isFrozen(table.rows) && table.rows.every(Object.isFrozen));
+  assert.deepEqual(table.rows[1][0].inlines[0].origin, { sessionId: "tables", recordOrdinal: 1, blockOrdinal: 2, inlineOrdinal: 1 });
+});
+
+test("text that is no complete table stays unchanged text", () => {
+  const wide = count => [Array(count).fill("h"), Array(count).fill("-"), Array(count).fill("c")].map(cells => `|${cells.join("|")}|`);
+  for (const lines of [
+    ["a | b", "no delimiter"], ["| a | b |", "|---|"], ["| a |", "| x-- |"], ["a", "---"], ["a", "| --- |"], ["| a | b |"], wide(MAX_TABLE_COLUMNS + 1),
+  ]) {
+    const { blocks } = tableMessage(lines);
+    assert.equal(blocks.some(block => block.kind === DOCUMENT_BLOCK_KIND.TABLE), false, lines[0]);
+    assert.equal(blocks.map(block => block.inlines.map(inlineDisplayText).join("")).join("\n"), lines.join("\n"));
+  }
+  assert.equal(tableMessage(wide(MAX_TABLE_COLUMNS)).blocks[0].kind, DOCUMENT_BLOCK_KIND.TABLE);
+  const fenced = tableMessage(["```", "| a | b |", "|---|---|", "```"]).blocks;
+  assert.deepEqual(fenced.map(block => [block.kind, block.text]), [[DOCUMENT_BLOCK_KIND.CODE, "| a | b |\n|---|---|"]]);
+  const followed = tableMessage(["| a | b |", "|---|---|", "| 1 | 2 |", "- item | x", "", "# Heading | y"]).blocks;
+  assert.deepEqual(followed.map(block => block.kind), [DOCUMENT_BLOCK_KIND.TABLE, DOCUMENT_BLOCK_KIND.LIST, DOCUMENT_BLOCK_KIND.HEADING]);
+});
+
+test("rows without a cell never form a table", () => {
+  const kinds = lines => tableMessage(lines).blocks.map(block => block.kind);
+  for (const lines of [
+    ["|", "|", "| Text |"], ["|", "|"], ["|"], ["|", "|", "|", "|"], ["  |", "|  "], ["|  ", "  |  ", "| Text |"], ["|\t", "|\t"], ["||", "||"], ["| |", "| |", "| Text |"],
+    ["|", "|---|", "| Text |"], ["Text", "|", "|", "Text"], ["|", "| Text |"],
+  ]) {
+    const { blocks } = tableMessage(lines);
+    assert.equal(blocks.some(block => block.kind === DOCUMENT_BLOCK_KIND.TABLE), false, JSON.stringify(lines));
+    assert.equal(blocks.map(block => block.inlines.map(inlineDisplayText).join("")).join("\n"), lines.join("\n"));
+  }
+  for (const lines of [["| A |", "|---|", "| Text |"], ["|A|", "|-|", "|Text|"], ["A |", "--- |", "Text |"], ["  | A |  ", " | :-: | ", "| Text"]]) {
+    assert.deepEqual(kinds(lines), [DOCUMENT_BLOCK_KIND.TABLE], lines[0]);
+    assert.deepEqual(tableText(tableMessage(lines).blocks[0]), [["A"], ["Text"]]);
+  }
+  for (const bar of ["|", "  | ", "|\t"]) {
+    const { blocks: [table, ...rest] } = tableMessage(["| A | B |", "|---|---|", "| apple | banana |", bar, "Text after | it"]);
+    assert.deepEqual(tableText(table), [["A", "B"], ["apple", "banana"]]);
+    assert.equal(rest.map(block => block.inlines.map(inlineDisplayText).join("")).join("\n"), `${bar}\nText after | it`, "a single bar ends the table and stays visible");
+    assert.equal(tableMessage(["| A |", "|---|", bar]).blocks.at(-1).inlines.map(inlineDisplayText).join(""), bar);
+  }
+  assert.deepEqual(tableText(tableMessage(["| A | B |", "|---|---|", "| | |", "||", "| x |"]).blocks[0]), [["A", "B"], ["", ""], ["", ""], ["x", ""]], "a row of empty cells is a row");
+  assert.deepEqual(kinds(["|", "|", "", "| A |", "|---|", "| Text |"]), [DOCUMENT_BLOCK_KIND.PARAGRAPH, DOCUMENT_BLOCK_KIND.TABLE]);
+});
+
+test("table cells keep escaped bars, code, links and line breaks, and show bold and italic", () => {
+  const { blocks: [table] } = tableMessage([
+    "| A | B |", "|---|---|",
+    "| x \\| y | `p \\| q` |",
+    "| one<br>two<br/>three | <broken> \\*plain\\* |",
+    "| **bold** and *soft* ***both*** | 2 * 3 * 4 ** open |",
+    "| [a|b](https://example.invalid/?x=1|2) | [secret](C:\\\\Private\\\\file.txt) **[docs](https://example.invalid/d)** |",
+  ]);
+  const rows = tableText(table);
+  assert.deepEqual(rows[1], ["x | y", "`p | q`"]);
+  assert.deepEqual(rows[2], ["one\ntwo\nthree", "<broken> \\*plain\\*"]);
+  assert.deepEqual(rows[3], ["bold and soft both", "2 * 3 * 4 ** open"], "asterisks without a partner stay visible");
+  const styles = table.rows[3][0].inlines.map(({ text, bold = false, italic = false }) => [text, bold, italic]);
+  assert.deepEqual(styles, [["bold", true, false], [" and ", false, false], ["soft", false, true], [" ", false, false], ["both", true, true]]);
+  const [linkCell, mixedCell] = table.rows[4];
+  assert.equal(linkCell.inlines[0].label, "a|b");
+  assert.equal(linkCell.inlines[0].kind, "link", "a bar inside a link does not split the cell");
+  assert.match(cellText(mixedCell), /^secret \[local file not included\] docs \(https:\/\/example\.invalid\/d\)$/);
+  assert.equal(JSON.stringify(table).includes("Private"), false, "blocked link targets never reach the document");
+  assert.equal(mixedCell.inlines.at(-1).bold, true);
+});
+
+test("column shares follow the content, stay positive and add up to the page width", () => {
+  const shares = lines => tableColumnShares(tableMessage(lines).blocks[0]);
+  const total = values => values.reduce((sum, value) => sum + value, 0);
+  const uneven = shares(["| Nr | Text |", "|---|---|", `| 1 | ${"long text ".repeat(60)}|`]);
+  assert.ok(uneven[0] < 0.1 && uneven[1] > 0.9);
+  const crowded = shares([`|${"h|".repeat(12)}`, `|${"-|".repeat(12)}`, `|${`${"w".repeat(300)}|`.repeat(12)}`]);
+  assert.ok(crowded.every(share => Math.abs(share - 1 / 12) < 1e-9));
+  for (const values of [uneven, crowded, shares(["|||", "|---|---|"].map((line, index) => index ? line : "| | |"))]) {
+    assert.ok(values.every(value => value > 0));
+    assert.ok(Math.abs(total(values) - 1) < 1e-9);
+  }
+});
+
+test("large or hostile tables are parsed in linear time without losing text", () => {
+  const started = Date.now();
+  const rows = tableMessage(["| a | b |", "|---|---|", ...Array(20000).fill("| 1 | 2 |")]).blocks[0].rows;
+  assert.equal(rows.length, 20001);
+  for (const cell of ["*a **b ".repeat(20000), "*a **b ".repeat(32000), "*a **b ".repeat(200000), "`".repeat(60000), "[".repeat(60000), "<br".repeat(30000), "\\".repeat(60000)]) {
+    const { blocks: [table] } = tableMessage(["| a | b |", "|---|---|", `| 1 | ${cell}`]);
+    assert.equal(tableText(table)[1][1], cell.trimEnd());
+  }
+  const [, [, styled]] = tableMessage(["| a | b |", "|---|---|", `| 1 | ${"**b** *i* ".repeat(100000)}|`]).blocks[0].rows;
+  assert.equal(styled.inlines.length, 399999);
+  assert.equal(cellText(styled), "b i ".repeat(100000).trimEnd());
+  assert.ok(Date.now() - started < 15000);
 });

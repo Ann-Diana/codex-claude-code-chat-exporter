@@ -121,10 +121,11 @@ node .\bin\export-codex-project-chats.mjs --list-sessions
 node .\bin\export-codex-project-chats.mjs --session 00000000-0000-4000-8000-000000000000 --profile readable --out C:\cx\one-chat
 ```
 
-All detected sessions:
+All detected sessions, or only the conversations without subagents and Guardian reviews:
 
 ```powershell
 node .\bin\export-codex-project-chats.mjs --all --profile readable --out C:\cx\all-readable
+node .\bin\export-codex-project-chats.mjs --all --session-filter conversations --profile readable --out C:\cx\conversations
 ```
 
 Complete and Source snapshots profiles:
@@ -184,7 +185,7 @@ Every profile contains both JSON manifests and the deduplicated asset store. The
 | PDF | `--format pdf` | Standalone A4 reading view | Direct renderer with bundled fonts; no DOCX conversion |
 | DOCX and PDF | `--format docx,pdf` | Both document views from one shared document model | A failure in either format leaves the overall generation incomplete |
 
-DOCX and PDF may have different page counts because their layout engines differ. The shared document model keeps message order, roles, headings, lists, code blocks and selected images aligned before rendering. The root and asset manifests are the structured JSON artifacts; there is no separate JSON document per session.
+DOCX and PDF may have different page counts because their layout engines differ. The shared document model keeps message order, roles, headings, lists, tables, code blocks and selected images aligned before rendering. The root and asset manifests are the structured JSON artifacts; there is no separate JSON document per session.
 
 ## Project selection and paths
 
@@ -192,6 +193,7 @@ DOCX and PDF may have different page counts because their layout engines differ.
 - **Project from Codex history…** or **Project from Claude Code history…** selects an original recorded path for either source. The Codex picker also shows spelling variants, counts, source bytes and date range.
 - **Single Sessions…** lists the selected source’s sessions newest first with title, date and time, folder and a short ID. Choose one or more; only those are exported. Codex sessions without a usable ID, or with conflicting source files for one ID, are marked and cannot be exported on their own. Claude Code copies of one ID in several project folders are separate entries; choose the one you need.
 - **All Sessions** includes all local sessions detected for the selected source.
+- Codex stores subagents and Guardian reviews (automatic approval checks) as sessions of their own. If there are any, VS Code asks whether to list or export **Conversations only**, **Conversations and subagents** or **Everything**. CLI `--session-filter conversations` or `--session-filter with-subagents` does the same for `--all` and project exports; without it, nothing is left out. The index says how many sessions a filter left out. A session with an unclear origin counts as a conversation.
 - CLI `--recorded-project` is the exact identity equivalent. CLI `--project` is the unchanged fuzzy legacy search. CLI `--session <id>` exports single sessions by the exact key from `--list-sessions`; write `--session=<id>` if it starts with `--`.
 
 `pathStyle` is a path and filename presentation setting, not an export profile. The default short style uses names such as `md/p001-project/s0001.md`. The readable style uses longer timestamp and title-based names through `--readable-paths` or the VS Code **Path Style** setting.

@@ -422,3 +422,65 @@ test("verified asset resolution fails closed for missing and manipulated files",
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test("DOCX keeps rows without a cell as text and renders very long styled cells completely", async () => {
+  const texts = async text => {
+    const bytes = await buildDeterministicDocx({ header: createSessionDocumentHeader({ id: "tables" }), messages: [createDocumentMessage({ sessionId: "tables", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text })], resolveAsset: async () => null });
+    const document = xml2js(await (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string"));
+    return { tables: collectElements(document, "w:tbl"), text: elementText(document) };
+  };
+  for (const text of ["|\n|\n| Text |", "|\n|"]) {
+    const { tables, text: rendered } = await texts(text);
+    assert.equal(tables.length, 0);
+    assert.ok(rendered.endsWith(text.replaceAll("\n", "")), rendered);
+  }
+  const { tables: [short], text: withBar } = await texts("| A | B |\n|---|---|\n| apple | banana |\n|\nAfter");
+  assert.equal(collectElements(short, "w:tr").length, 2);
+  assert.ok(withBar.endsWith("banana|After"), withBar);
+  const words = Array.from({ length: 32000 }, (_, index) => `*a **b${index}`).join(" ");
+  const { tables: [table] } = await texts(`| A |\n|---|\n| ${words} |`);
+  assert.equal(elementText(collectElements(table, "w:tc")[1]), words);
+});
+
+test("DOCX keeps spaces between separately formatted text in a document with links", async () => {
+  const text = "[one](https://example.invalid/1) [two](https://example.invalid/2)\n\n| A |\n|---|\n| **bold** *italic* ***both*** [link](https://example.invalid/3) |";
+  const bytes = await buildDeterministicDocx({ header: createSessionDocumentHeader({ id: "spaces" }), messages: [createDocumentMessage({ sessionId: "spaces", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text })], resolveAsset: async () => null });
+  const document = xml2js(await (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string"), { captureSpacesBetweenElements: true });
+  assert.ok(elementText(document).includes("one (https://example.invalid/1) two (https://example.invalid/2)"));
+  assert.equal(elementText(collectElements(document, "w:tc")[1]), "bold italic both link (https://example.invalid/3)");
+  const styles = collectElements(collectElements(document, "w:tc")[1], "w:r").map(run => [elementText(run), collectElements(run, "w:b").length, collectElements(run, "w:i").length]).filter(([value]) => value.trim());
+  assert.deepEqual(styles.slice(0, 3), [["bold", 1, 0], ["italic", 0, 1], ["both", 1, 1]]);
+});
+
+const TABLE_TEXT = [
+  "Before.", "", "| Name | Count | Where |", "|:---|---:|:-:|",
+  "| **Ann** | 1 | [docs](https://example.invalid/d) |", "| two<br>lines | 22 | [file](C:\\Private\\secret.txt) |", "", "| Next | table |", "|---|---|", "| a | b |", "", "After.",
+].join("\n");
+
+test("DOCX renders Markdown tables with a repeated header, alignment, styles and safe links", async () => {
+  const options = { header: createSessionDocumentHeader({ id: "tables" }), messages: [createDocumentMessage({ sessionId: "tables", recordOrdinal: 1, role: DOCUMENT_ROLE.ASSISTANT, text: TABLE_TEXT })], resolveAsset: async () => null };
+  const bytes = await buildDeterministicDocx(options);
+  assert.equal(sha256(await buildDeterministicDocx(options)), sha256(bytes), "tables are rendered deterministically");
+  const zip = await JSZip.loadAsync(bytes);
+  const document = xml2js(await zip.file("word/document.xml").async("string"));
+  const tables = collectElements(document, "w:tbl");
+  assert.equal(tables.length, 2);
+  const [table] = tables;
+  const rows = collectElements(table, "w:tr");
+  assert.deepEqual(rows.map(row => collectElements(row, "w:tc").map(elementText)), [
+    ["Name", "Count", "Where"], ["Ann", "1", "docs (https://example.invalid/d)"], ["twolines", "22", "file [local file not included]"],
+  ]);
+  assert.deepEqual(rows.map(row => collectElements(row, "w:tblHeader").length), [1, 0, 0], "only the header row repeats on new pages");
+  assert.equal(collectElements(rows[2], "w:br").length, 1);
+  assert.deepEqual(collectElements(rows[1], "w:jc").map(e => e.attributes["w:val"]), ["left", "right", "center"]);
+  assert.equal(collectElements(collectElements(rows[1], "w:tc")[0], "w:b").length, 1);
+  assert.equal(collectElements(collectElements(rows[1], "w:tc")[1], "w:b").length, 0);
+  assert.equal(collectElements(rows[1], "w:hyperlink").length, 1);
+  assert.equal(collectElements(table, "w:tblLayout")[0].attributes["w:type"], "fixed");
+  const width = collectElements(table, "w:gridCol").reduce((total, column) => total + Number(column.attributes["w:w"]), 0);
+  assert.ok(width <= 9360 && width > 9350, "the table uses the text width of the page");
+  const body = collectElements(document, "w:body")[0].elements.map(element => element.name);
+  for (const index of body.keys()) if (body[index] === "w:tbl") assert.equal(body[index + 1], "w:p", "two tables never touch each other");
+  assert.equal(JSON.stringify(document).includes("Private"), false);
+  assert.equal((await zip.file("word/_rels/document.xml.rels").async("string")).includes("Private"), false);
+});

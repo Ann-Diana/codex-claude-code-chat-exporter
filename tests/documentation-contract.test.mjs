@@ -268,7 +268,7 @@ test("CLI help documents exactly the supported parser surface and exit contract"
   const expectedOptions = new Set([
     "--project", "--recorded-project", "--history-project", "--session", "--all", "--list", "--list-sessions", "--diagnose", "--out",
     "--codex-home", "--sessions-dir", "--archived-dir", "--no-archived", "--session-index", "--include-tools",
-    "--profile", "--format", "--report-format", "--no-raw", "--no-redact-markdown", "--readable-paths",
+    "--profile", "--format", "--report-format", "--session-filter", "--no-raw", "--no-redact-markdown", "--readable-paths",
     "--performance-profile", "--allow-output-in-tool-dir", "--help", "--version",
   ]);
   const helpOptions = new Set(help.split(/\r?\n/)
@@ -290,6 +290,7 @@ test("CLI help documents exactly the supported parser surface and exit contract"
     "--profile": "readable",
     "--format": "docx,pdf",
     "--report-format": "json",
+    "--session-filter": "conversations",
     "--performance-profile": path.resolve(os.tmpdir(), "docs-help-performance.json"),
   };
   for (const option of expectedOptions) {
@@ -308,6 +309,7 @@ test("documented CLI workflows execute against synthetic sessions", async () => 
       { name: "current recorded path", args: ["--recorded-project", fixture.current, "--profile", "readable"] },
       { name: "historical recorded path", args: ["--recorded-project", fixture.historical, "--profile", "complete"] },
       { name: "all readable", args: ["--all", "--profile", "readable"] },
+      { name: "all conversations", args: ["--all", "--session-filter", "conversations", "--profile", "readable"] },
       { name: "all complete", args: ["--all", "--profile", "complete"] },
       { name: "all source snapshots", args: ["--all", "--profile", "source-snapshots"] },
       { name: "DOCX", args: ["--all", "--profile", "readable", "--format", "docx"] },
