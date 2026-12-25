@@ -3634,7 +3634,7 @@ async function analyzePhysicalSourceInventory(entries, abortSignal, shadowedEntr
     else metas.push(...attachedMembers);
   }
   return Object.freeze({
-    metas: Object.freeze([...metas].sort((left, right) => (left.timestamp || "").localeCompare(right.timestamp || ""))),
+    metas: Object.freeze([...metas].sort((left, right) => String(left.timestamp || "").localeCompare(String(right.timestamp || "")))),
     registryEntries: Object.freeze(registryEntries),
   });
 }
@@ -4476,7 +4476,7 @@ async function writeIndexFiles(dir, rows, profiler = null, context, sourceProtec
   const { diagnosticReporter, exportFormats, exportProfile, copyRaw, codexHome, sessionsDir, includeArchived, archivedSessionsDir, sessionIndexPath, pathStyle, includeTools } = context;
   const generatedAt = generation?.generatedAt || new Date().toISOString();
   throwIfExportAborted(context.abortSignal);
-  const indexRows = [...rows].sort((a, b) => (b.updated_at || b.started_at || "").localeCompare(a.updated_at || a.started_at || ""));
+  const indexRows = [...rows].sort((a, b) => String(b.updated_at || b.started_at || "").localeCompare(String(a.updated_at || a.started_at || "")));
   const includeRawColumn = indexRows.some((row) => Boolean(row.raw_export_file));
   const includeDocxColumn = indexRows.some((row) => Boolean(row.docx_file));
   const includePdfColumn = indexRows.some((row) => Boolean(row.pdf_file));
