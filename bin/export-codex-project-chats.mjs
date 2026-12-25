@@ -1072,9 +1072,10 @@ function sessionSelectionKey(meta) {
 // Codex records subagents and Guardian reviews as sessions of their own. Only a
 // complete origin without a contradiction counts. Anything else stays a
 // conversation, so a filter never hides it.
-function sessionGroup({ origin }) {
+function sessionGroup(meta) {
+  const { origin } = meta;
   const thread = ownField(origin, "thread_source");
-  if ((thread != null && !usableMetadataIdentifier(thread)) || !hasConsistentParent(origin)) return SESSION_GROUP.CONVERSATION;
+  if ((thread != null && !usableMetadataIdentifier(thread)) || discoveredOrigin(meta).identityConflict) return SESSION_GROUP.CONVERSATION;
   const groups = SESSION_GROUPS_BY_ORIGIN[subagentOrigin(ownField(origin, "source"))];
   return Object.hasOwn(groups, thread ?? "") ? groups[thread ?? ""] : SESSION_GROUP.CONVERSATION;
 }
@@ -1091,12 +1092,14 @@ const SESSION_GROUPS_BY_ORIGIN = Object.freeze({
 });
 
 // Classifies session_meta.source. Codex writes the name of a client, or an object
-// with one key. "unknown" is a well-formed subagent with a name this version does
-// not know, so it needs thread_source to confirm it.
+// with one key: "custom" for another client or "subagent". "unknown" is a
+// well-formed subagent with a name this version does not know, so it needs
+// thread_source to confirm it.
 function subagentOrigin(source) {
   if (source == null || usableMetadataIdentifier(source)) return "none";
   const kind = singleKey(source);
-  if (kind !== "subagent") return kind ? "none" : "invalid";
+  if (kind === "custom" && usableMetadataIdentifier(source.custom)) return "none";
+  if (kind !== "subagent") return "invalid";
   const { subagent } = source;
   if (typeof subagent === "string") {
     if (subagent === "memory_consolidation") return "memory";
@@ -1119,11 +1122,6 @@ function singleKey(value) {
 function namedParents(payload) {
   const spawn = ownField(ownField(ownField(payload, "source"), "subagent"), "thread_spawn");
   return [ownField(payload, "parent_thread_id"), ownField(spawn, "parent_thread_id")].filter((parent) => parent != null && parent !== "");
-}
-
-function hasConsistentParent(origin) {
-  const parents = namedParents(origin);
-  return parents.every((parent) => usableMetadataIdentifier(parent) && parent === parents[0] && parent !== ownField(origin, "id"));
 }
 
 // Sources that share a selection key belong together: one conversation among
@@ -2397,7 +2395,7 @@ async function collectDiscoveryFields(tokens, abortSignal) {
 // The fields of session_meta that tell where a session comes from.
 const ORIGIN_FIELDS = Object.freeze({
   id: null, session_id: null, parent_thread_id: null, thread_source: null,
-  source: { subagent: { other: null, thread_spawn: { parent_thread_id: null } } },
+  source: { custom: null, subagent: { other: null, thread_spawn: { parent_thread_id: null } } },
 });
 const ORIGIN_TEXT_MAX_CHARS = 4 * 1024;
 
@@ -2406,8 +2404,8 @@ function recordedOrigin(payload) {
 }
 
 // Rebuilds the origin fields from the tokens of the first record, so discovery
-// and complete reading judge the same values. Other keys below "source" only
-// leave a mark that they exist. A repeated key and a text above the limit become
+// and complete reading judge the same values. Other keys below "source" are
+// invalid there, so a single mark is enough for them. A repeated key and a text above the limit become
 // `false`, which no rule accepts.
 function createOriginCollector() {
   const origin = {};
@@ -2507,7 +2505,7 @@ function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
     return;
   }
   for (const parent of parents) {
-    if (!usableMetadataIdentifier(parent) || parent === sessionId || (evidence.parentId && evidence.parentId !== parent)) {
+    if (!usableMetadataIdentifier(parent) || parent.toLowerCase() === sessionId.toLowerCase() || (evidence.parentId && evidence.parentId !== parent)) {
       evidence.identityConflict = true;
       return;
     }

@@ -434,6 +434,9 @@ test("DOCX keeps rows without a cell as text and renders very long styled cells 
     assert.equal(tables.length, 0);
     assert.ok(rendered.endsWith(text.replaceAll("\n", "")), rendered);
   }
+  const { tables: [short], text: withBar } = await texts("| A | B |\n|---|---|\n| apple | banana |\n|\nAfter");
+  assert.equal(collectElements(short, "w:tr").length, 2);
+  assert.ok(withBar.endsWith("banana|After"), withBar);
   const words = Array.from({ length: 32000 }, (_, index) => `*a **b${index}`).join(" ");
   const { tables: [table] } = await texts(`| A |\n|---|\n| ${words} |`);
   assert.equal(elementText(collectElements(table, "w:tc")[1]), words);

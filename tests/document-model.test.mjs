@@ -599,6 +599,13 @@ test("rows without a cell never form a table", () => {
     assert.deepEqual(kinds(lines), [DOCUMENT_BLOCK_KIND.TABLE], lines[0]);
     assert.deepEqual(tableText(tableMessage(lines).blocks[0]), [["A"], ["Text"]]);
   }
+  for (const bar of ["|", "  | ", "|\t"]) {
+    const { blocks: [table, ...rest] } = tableMessage(["| A | B |", "|---|---|", "| apple | banana |", bar, "Text after | it"]);
+    assert.deepEqual(tableText(table), [["A", "B"], ["apple", "banana"]]);
+    assert.equal(rest.map(block => block.inlines.map(inlineDisplayText).join("")).join("\n"), `${bar}\nText after | it`, "a single bar ends the table and stays visible");
+    assert.equal(tableMessage(["| A |", "|---|", bar]).blocks.at(-1).inlines.map(inlineDisplayText).join(""), bar);
+  }
+  assert.deepEqual(tableText(tableMessage(["| A | B |", "|---|---|", "| | |", "||", "| x |"]).blocks[0]), [["A", "B"], ["", ""], ["", ""], ["x", ""]], "a row of empty cells is a row");
   assert.deepEqual(kinds(["|", "|", "", "| A |", "|---|", "| Text |"]), [DOCUMENT_BLOCK_KIND.PARAGRAPH, DOCUMENT_BLOCK_KIND.TABLE]);
 });
 

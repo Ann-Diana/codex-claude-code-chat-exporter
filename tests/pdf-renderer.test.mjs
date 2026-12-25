@@ -789,6 +789,8 @@ test("PDF table cells show bold, italic and both together, also in the header", 
 });
 
 test("PDF keeps rows without a cell as text and renders very long styled cells completely", async () => {
+  const barred = (await captureSyntheticLayout("| A | B |\n|---|---|\n| apple | banana |\n|\nAfter")).fragments.map(fragment => fragment.text);
+  assert.deepEqual(barred.slice(barred.indexOf("banana") + 1, barred.indexOf("After") + 1), ["|", "After"]);
   for (const text of ["|\n|\n| Text |", "|\n|"]) {
     const { fragments } = await captureSyntheticLayout(`START\n\n${text}\n\nSTOP`);
     const texts = fragments.map(fragment => fragment.text);

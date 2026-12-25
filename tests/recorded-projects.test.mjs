@@ -1049,6 +1049,7 @@ const ORIGIN_CASES = {
   subagent: [
     SPAWNED, fromSubagent(spawnedBy("talk")), fromSubagent(spawnedBy("talk"), { parent_thread_id: "talk" }), fromThread("subagent"),
     fromThread("subagent", { source: "vscode", parent_thread_id: "talk" }), fromThread("subagent", fromSubagent({ other: "agent_job:1" })),
+    fromThread("subagent", { source: { custom: "client" } }),
     ...["review", "compact", "memory_consolidation"].map(name => fromSubagent(name)), fromThread("memory_consolidation", fromSubagent("memory_consolidation")),
   ],
   conversation: [
@@ -1057,13 +1058,16 @@ const ORIGIN_CASES = {
     ...[false, true, 0, "", "  ", null, {}, [], ["review"], { other: "" }, { other: false }, { other: ["guardian"] }, { thread_spawn: {} }, { thread_spawn: false },
       { thread_spawn: "talk" }, spawnedBy(""), spawnedBy(17), { ...spawnedBy("talk"), other: "guardian" }, { other: "guardian", review: true }]
       .flatMap(value => [fromSubagent(value), fromThread("subagent", fromSubagent(value))]),
-    ...[5, true, [], {}, [{ subagent: "review" }], { subagent: "review", custom: "client" }].map(source => fromThread("subagent", { source })),
+    ...[5, true, [], {}, [{ subagent: "review" }], { subagent: "review", custom: "client" }, { subagent: "review", future: 1 }, { custom: "x", other: "y" },
+      { future: "x", other: "y" }, { future: "x" }, { custom: "" }, { custom: null }, { custom: { name: "x" } }]
+      .flatMap(source => [fromThread("subagent", { source }), fromThread("guardian_review", { source })]),
     // Unknown names could mean anything.
     fromSubagent("future_kind"), fromSubagent({ other: "external" }), fromSubagent({ future: {} }),
     // Contradictions.
     fromThread("guardian_review", fromSubagent({ other: "external" })), fromThread("guardian_review", fromSubagent("review")), fromThread("guardian_review", fromSubagent(spawnedBy("talk"))),
     ...["user", "future", "", false, 7, {}, ["subagent"]].flatMap(thread => [{ ...GUARDIAN, thread_source: thread }, { ...SPAWNED, thread_source: thread }]),
     ...["helper", 17, false].map(parent_thread_id => ({ ...SPAWNED, parent_thread_id })), { ...GUARDIAN, parent_thread_id: 17 },
+    ...[17, false, {}, " ", "someone-else"].flatMap(session_id => [{ ...GUARDIAN, session_id }, fromThread("subagent", { session_id })]),
   ],
 };
 
@@ -1086,9 +1090,29 @@ test("only a complete and consistent origin lets a filter leave a session out", 
   raw("repeated-source", '"source":"vscode","source":{"subagent":"review"}');
   raw("repeated-subagent", '"source":{"subagent":{},"subagent":"review"}');
   raw("repeated-other", '"source":{"subagent":{"other":"external","other":"guardian"}}');
+  raw("repeated-session", '"thread_source":"guardian_review","session_id":"a","session_id":"repeated-session"');
+  raw("repeated-client", '"thread_source":"guardian_review","source":{"custom":"x","custom":"y"}');
   raw("endless-name", `"thread_source":"subagent","source":{"subagent":{"other":"${"x".repeat(5000)}"}}`);
-  files["rollout-self.jsonl"] = sessionRows("self", oldPath, "Synthetic answer.", { extra: { ...SPAWNED, parent_thread_id: "self" } });
-  expected.self = "conversation";
+  // [ID in the file name or its place, recorded ID, other origin fields, group]
+  const uuid = n => `abcdefab-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  for (const [id, recordedId, extra, group] of [
+    ["self", "self", { ...SPAWNED, parent_thread_id: "self" }, "conversation"],
+    ["self-by-session-id", undefined, fromThread("guardian_review", { session_id: "self-by-session-id", parent_thread_id: "self-by-session-id" }), "conversation"],
+    [uuid(1), uuid(1), { ...GUARDIAN, parent_thread_id: uuid(1).toUpperCase() }, "conversation"],
+    [uuid(2), uuid(2), fromThread("subagent", fromSubagent(spawnedBy(uuid(2).toUpperCase()))), "conversation"],
+    [uuid(3), undefined, fromThread("subagent", { parent_thread_id: uuid(3) }), "conversation"],
+    [uuid(4), uuid(99), GUARDIAN, "conversation"],
+    [uuid(5), uuid(99), SPAWNED, "conversation"],
+    [uuid(6), 17, GUARDIAN, "conversation"],
+    [uuid(7), uuid(7), { ...GUARDIAN, session_id: uuid(1), parent_thread_id: uuid(2) }, "guardian-review"],
+    [uuid(8), uuid(8), { ...SPAWNED, session_id: "talk", parent_thread_id: "talk" }, "subagent"],
+    [uuid(9), undefined, { ...GUARDIAN, session_id: uuid(9), parent_thread_id: uuid(1) }, "guardian-review"],
+    [uuid(10), undefined, SPAWNED, "subagent"],
+    ["review-by-session-id", undefined, { ...GUARDIAN, session_id: "review-by-session-id" }, "guardian-review"],
+  ]) {
+    files[`rollout-${id}.jsonl`] = sessionRows(recordedId, oldPath, "Synthetic answer.", { extra });
+    expected[id] = group;
+  }
   const ids = (...groups) => Object.keys(expected).filter(id => groups.includes(expected[id])).sort();
   const home = await sessionHome(files);
   try {
@@ -1098,6 +1122,10 @@ test("only a complete and consistent origin lets a filter leave a session out", 
     assert.deepEqual(Object.fromEntries(Object.keys(expected).map(id => [id, inventory.find(session => session.sessionId === id).group])), expected, "picker");
     const subagents = ids("subagent").length;
     const reviews = ids("guardian-review").length;
+    for (const exportProfile of ["readable", "source-snapshots"]) {
+      const { manifestPath } = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, exportProfile), scope: "all", sessionFilter: "conversations", exportProfile });
+      assert.deepEqual(JSON.parse(await fs.readFile(manifestPath, "utf8")).sessions.map(session => session.session_id).sort(), ids("conversation"), exportProfile);
+    }
     for (const [sessionFilter, kept, leftOut] of [
       ["conversations", ids("conversation"), { subagents, guardian_reviews: reviews }],
       ["with-subagents", ids("conversation", "subagent"), { subagents: 0, guardian_reviews: reviews }],
