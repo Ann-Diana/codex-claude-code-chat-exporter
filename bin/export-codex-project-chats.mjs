@@ -1242,7 +1242,8 @@ function recordedSessionInventory(metas, entries = metas, titleIndex = null) {
   return Object.freeze(groupSessionsByKey(metas).map((group) => {
     const started = group.map(meta => instant(meta.timestamp)).filter(Number.isFinite);
     const updated = group.map(meta => instant(meta.recordedLastSessionAt || meta.timestamp)).filter(Number.isFinite);
-    const sessionId = group[0].id || group[0].session_id || "";
+    // A damaged record can name a number.
+    const sessionId = String(group[0].id || group[0].session_id || "");
     const indexedTitle = sessionId ? titleIndex?.get(sessionId)?.threadName : undefined;
     return Object.freeze({
       sourceFingerprint: inventoryFingerprint(dependencies(group)),
@@ -2482,7 +2483,8 @@ function ownField(object, key) {
 function observeGuardianOrigin(evidence, item, sourceRecordNumber) {
   const payload = ownField(item, "payload");
   const ordinal = ownField(item, "ordinal");
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+  // A damaged record can name a session ID that is no text. It identifies nothing.
+  if (!usableMetadataIdentifier(evidence.sessionId) || !payload || typeof payload !== "object" || Array.isArray(payload)) {
     evidence.identityConflict = true;
     return;
   }

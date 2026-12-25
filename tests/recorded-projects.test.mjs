@@ -1146,6 +1146,51 @@ test("only a complete and consistent origin lets a filter leave a session out", 
   } finally { await home.cleanup(); }
 });
 
+test("a session whose recorded ID is not usable text blocks no list, picker or export", async () => {
+  const review = extra => fromThread("guardian_review", extra);
+  const parent = { parent_thread_id: "root" };
+  // Equal timestamps make the inventory compare the IDs. No file name holds a UUID.
+  const origins = [
+    review({ id: 17, ...parent }), review({ session_id: 18, ...parent }), review({ id: 19 }), review({ id: 20 }), fromThread("subagent", { id: 21 }), fromThread("subagent", { id: -1.5, ...parent }),
+    review({ id: true, ...parent }), review({ id: { a: 1 }, ...parent }), review({ id: ["x"] }), review({ session_id: ["y"], ...parent }), review({ id: " " }),
+  ];
+  const files = Object.fromEntries(origins.map((extra, index) => [`rollout-odd-${index}.jsonl`, sessionRows(undefined, oldPath, `Odd answer ${index}.`, { extra })]));
+  files["rollout-root.jsonl"] = sessionRows("root", oldPath, "Root answer.");
+  const names = Object.keys(files).sort();
+  const home = await sessionHome(files);
+  try {
+    const listed = await home.listed();
+    assert.deepEqual(Object.fromEntries(names.map(name => [name, listed[name]?.session_group])), Object.fromEntries(names.map(name => [name, "conversation"])), "--list-sessions");
+    const inventory = await home.inventory();
+    assert.equal(inventory.length, names.length);
+    assert.ok(inventory.every(session => session.group === "conversation" && typeof session.sessionId === "string"));
+    assert.deepEqual(inventory.filter(session => session.selectable).map(session => session.sessionId), ["root"]);
+    for (const exportProfile of ["complete", "readable", "source-snapshots"]) {
+      for (const [name, selection, count] of [
+        ["filtered", { scope: "all", sessionFilter: "conversations" }, names.length],
+        ["unfiltered", { scope: "all" }, names.length],
+        ["single", { scope: "sessions", sessionIds: ["root"] }, 1],
+      ]) {
+        const { manifestPath } = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, `${exportProfile}-${name}`), exportProfile, ...selection });
+        assert.equal(JSON.parse(await fs.readFile(manifestPath, "utf8")).sessions.length, count, `${exportProfile} ${name}`);
+      }
+    }
+  } finally { await home.cleanup(); }
+});
+
+test("two sources with the same numeric ID do not block another session", async () => {
+  const home = await sessionHome({
+    "rollout-first.jsonl": sessionRows(17, oldPath, "First answer."),
+    "rollout-second.jsonl": sessionRows(17, renamedPath, "Second answer."),
+    "rollout-root.jsonl": sessionRows("root", oldPath, "Root answer."),
+  });
+  try {
+    assert.deepEqual((await home.inventory()).map(session => [session.sessionId, session.selectable]), [["17", false], ["17", false], ["root", true]]);
+    const { rows } = await exportArchive({ codexHome: home.codexHome, outputDirectory: path.join(home.temp, "out"), scope: "sessions", sessionIds: ["root"] });
+    assert.deepEqual(rows.map(row => row.session_id), ["root"]);
+  } finally { await home.cleanup(); }
+});
+
 test("a single nested Guardian review without content is grouped like in a complete export", async () => {
   const id = n => `eeeeeeee-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const [root, middle, review, orphan, disputed, twinParent, twinReview] = [1, 2, 3, 4, 5, 6, 7].map(id);
