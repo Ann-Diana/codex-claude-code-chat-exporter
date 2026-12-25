@@ -42,6 +42,11 @@ const approvedBadges = [
     image: "https://img.shields.io/github/actions/workflow/status/Ann-Diana/codex-claude-code-chat-exporter/test.yml?branch=main&style=flat-square&label=tests",
     target: "https://github.com/Ann-Diana/codex-claude-code-chat-exporter/actions/workflows/test.yml",
   },
+  {
+    alt: "Listed in Awesome Codex CLI",
+    image: "https://img.shields.io/badge/listed%20in-Awesome%20Codex%20CLI-7B4AB5?style=flat-square",
+    target: "https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management",
+  },
 ];
 const approvedVsixBadges = [
   {
@@ -63,6 +68,11 @@ const approvedVsixBadges = [
     alt: "Tests",
     image: "https://img.shields.io/github/actions/workflow/status/Ann-Diana/codex-claude-code-chat-exporter/test.yml?branch=main&style=flat-square&label=tests",
     target: "https://github.com/Ann-Diana/codex-claude-code-chat-exporter/actions/workflows/test.yml",
+  },
+  {
+    alt: "Listed in Awesome Codex CLI",
+    image: "https://img.shields.io/badge/listed%20in-Awesome%20Codex%20CLI-7B4AB5?style=flat-square",
+    target: "https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management",
   },
 ];
 const publicImages = new Map([
@@ -454,7 +464,7 @@ test("public documentation keeps scope, format, privacy and version contracts co
   );
 });
 
-test("root README uses only the four approved dynamic badges", async () => {
+test("root README uses only the five approved dynamic badges", async () => {
   const readme = await fs.readFile(path.join(repositoryRoot, "README.md"), "utf8");
   for (const badge of approvedBadges) {
     const markdown = `[![${badge.alt}](${badge.image})](${badge.target})`;
@@ -464,7 +474,7 @@ test("root README uses only the four approved dynamic badges", async () => {
   const externalImageSources = [...markdownImageTargets(readme), ...htmlImageSources(readme)]
     .filter((target) => target.startsWith("https://") || target.startsWith("http://"));
   assert.deepEqual(externalImageSources, approvedBadges.map((badge) => badge.image));
-  assert.equal(externalImageSources.length, 4);
+  assert.equal(externalImageSources.length, 5);
 });
 
 test("GitHub URL validation uses an exact HTTPS hostname and fails closed", () => {
@@ -503,7 +513,7 @@ test("extension README support link rejects host, path, query and fragment looka
   }
 });
 
-test("VSIX README uses the four approved badges and syntactic HTTPS links", async () => {
+test("VSIX README uses the five approved badges and syntactic HTTPS links", async () => {
   const readme = await fs.readFile(path.join(repositoryRoot, "integrations", "vscode", "README.md"), "utf8");
   for (const badge of approvedVsixBadges) {
     const markdown = `[![${badge.alt}](${badge.image})](${badge.target})`;
@@ -513,7 +523,7 @@ test("VSIX README uses the four approved badges and syntactic HTTPS links", asyn
   const externalImageSources = [...markdownImageTargets(readme), ...htmlImageSources(readme)]
     .filter((target) => target.startsWith("https://") || target.startsWith("http://"));
   assert.deepEqual(externalImageSources, approvedVsixBadges.map((badge) => badge.image));
-  assert.equal(externalImageSources.length, 4);
+  assert.equal(externalImageSources.length, 5);
 
   for (const target of markdownLinkTargets(readme)) {
     if (!target.startsWith("https://") && !target.startsWith("http://")) continue;

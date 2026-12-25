@@ -10,6 +10,7 @@ Choose your current workspace, a previous project, single chats or all local ses
 [![Manual test](https://img.shields.io/badge/manual%20test-Windows-0078D4?style=flat-square)](#tested-scope-and-limits)
 [![License](https://img.shields.io/github/license/Ann-Diana/codex-claude-code-chat-exporter?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/github/actions/workflow/status/Ann-Diana/codex-claude-code-chat-exporter/test.yml?branch=main&style=flat-square&label=tests)](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/actions/workflows/test.yml)
+[![Listed in Awesome Codex CLI](https://img.shields.io/badge/listed%20in-Awesome%20Codex%20CLI-7B4AB5?style=flat-square)](https://github.com/RoggeOhta/awesome-codex-cli#session--workflow-management)
 
 <p>
   <img src="images/codex-project-chat-exporter-hero.png" alt="Chat export illustration with Word, PDF, Markdown, HTML, JSONL and assets" width="820">
