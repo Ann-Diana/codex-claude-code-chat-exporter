@@ -1,6 +1,6 @@
 # Security Policy
 
-This policy covers the export core, CLI, Windows launcher, experimental VS Code extension, and generated export files. Codex & Claude Code Chat Exporter processes private local conversations from Codex and Claude Code and is not a data-loss-prevention product.
+This policy covers the export core, CLI, Windows launcher, VS Code extension, and generated export files. Codex & Claude Code Chat Exporter processes private local conversations from Codex and Claude Code and is not a data-loss-prevention product.
 
 ## Security boundary
 
@@ -14,7 +14,7 @@ The required invariants are:
 - source and output remain separate across canonical paths and supported link/alias checks;
 - temporary files are unique to and verifiably owned by the current run;
 - cleanup removes only files proven to belong to that run;
-- the target filesystem passes an in-place exclusive hard-link identity/content probe before session streams are opened;
+- the export core runs an in-place exclusive hard-link identity/content probe on the target filesystem before it opens session streams for export. Read-only discovery and interactive selection may happen earlier;
 - decoded asset filenames and types come only from decoded SHA-256 and a bounded internal raster allowlist; unknown or active content is never rendered automatically;
 - DOCX permits only bounded canonical HTTP/HTTPS hyperlink relationships; external image/media/resource relationships, local or active link schemes, macros, and other active content are rejected, and remote targets are never fetched;
 - PDF permits only bounded canonical HTTP/HTTPS URI actions; external images, file/launch/JavaScript actions, forms, embedded files, and other active content are not produced, and remote targets are never fetched;
@@ -25,6 +25,7 @@ The required invariants are:
 - Codex project discovery tokenizes only bounded first-record `session_meta` or `turn_context` metadata and never scans later JSONL conversation records to infer a path; Windows workspace identity normalizes only lexical absolute-path representation differences and never performs basename, descendant, fuzzy or filesystem matching; recorded-project recovery uses only an explicitly selected exact cwd from that inventory, with adapter confirmation for a different workspace identity; stored cwd values never authorize filesystem collection or automatic fallback;
 - Claude Code checks home and parent link targets before discovery and uses the verified local path. Project history reserves a display budget before escaping text (64 Ki UTF-16 units per item, 1 Mi total). An oversized list stops with an explanation.
 - Claude Code routes a transcript by the first recorded working directory within its 16 MiB prefix limit (plus up to one 64 KiB read-ahead chunk). The VS Code picker may use remaining bytes from that allowance to check complete records at the start and end for a single session's display title. The recorded directory is an identifier, never a path for collecting workspace files. Titles are display-only; the original working directory and confirmed source inventory determine the project export;
+- the **Single Sessions…** list of both sources limits each entry before formatting it (64 Ki UTF-16 units per entry, 8 Mi in total). An oversized list stops with an explanation instead of leaving out entries;
 - source changes cause a retry or fail-closed error;
 - `raw_sha256` and `raw_verified_at` describe verification only at export time;
 - published Raw files remain mutable, so later use or a future importer must hash them again and reject a mismatch.
@@ -43,7 +44,7 @@ Active filesystem races by another process running under the same user account a
 
 ## Redaction limits
 
-Markdown applies best-effort masking for some token shapes and long base64-like values. It can miss names, paths, addresses, customer data, source code, proprietary text, and credentials. Raw JSONL is byte-preserving and unredacted. Decoded assets preserve their original bytes. Raw files, both manifests, and `assets/` are not share-safe.
+By default, Markdown applies best-effort masking for some token shapes and long base64-like values. It can miss names, paths, addresses, customer data, source code, proprietary text, and credentials. Raw JSONL is byte-preserving and unredacted. Decoded assets preserve their original bytes. Raw files, both manifests, and `assets/` are not share-safe.
 
 ## Safe use
 

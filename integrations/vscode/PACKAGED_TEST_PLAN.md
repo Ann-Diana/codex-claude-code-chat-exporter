@@ -7,13 +7,13 @@ Use this checklist for the uniquely named final candidate prepared during the la
 1. Close any earlier test export folder and note the currently installed extension version.
 2. In Visual Studio Code Desktop, run **Extensions: Install from VSIX...** and select the new candidate. Alternatively run `code --install-extension "<absolute-vsix-path>" --force`.
 3. Reload Visual Studio Code when prompted.
-4. Confirm that **Codex & Claude Code Chat Exporter** is installed and still marked experimental in its documentation.
+4. Confirm that **Codex & Claude Code Chat Exporter** is installed with the expected version.
 
 ## Create a controlled synthetic export
 
 1. Prepare a small synthetic Codex home with direct-user, assistant, subagent, runtime-context, and unclassified samples; do not use private sessions.
 2. Open a local `file:` workspace matching one synthetic session.
-3. Select the same local base folder for two format runs. Verify that each result occupies a distinct new subfolder and that pre-existing files in the base keep their original bytes.
+3. Select the same local base folder for three format runs. Verify that each result occupies a distinct new subfolder and that pre-existing files in the base keep their original bytes.
 4. Use the desired `short` or `readable` path style and leave `includeTools` disabled unless tool content is intentionally under review. The export command asks for the profile on every run.
 5. Run **Chat Exporter: Export…**, choose **Codex**, then **Current Workspace**, choose **Complete export**, and then test **Add DOCX**, **Add PDF** and **Add DOCX and PDF** in three separate exports. In the combined-format run, confirm that both per-session documents are produced by that one export.
 6. Confirm that the success message uses the correct singular or plural session/project wording and that **Open HTML Index** and **Open Export Folder** open the newly created output.
