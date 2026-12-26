@@ -1055,7 +1055,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.equal(extensionPackage.publisher, "ann-diana");
     assert.equal(extensionPackage.pricing, "Free");
     assert.ok(extensionPackage.description.includes("DOCX") && extensionPackage.description.includes("PDF"));
-    assert.equal(rootPackage.version, "0.4.0");
+    assert.equal(rootPackage.version, "0.5.0");
     const publicImages = new Map([
       ["codex-project-chat-exporter-hero.png", "61fb3a031cef1976be118648c97e6519b5cf54b1c8fdc9e38d507a467f96ad51"],
       ["00-export-results.png", "be081fd7d76505648aa878e95f150aa4def9291d4d9d035e76eee959861df70b"],

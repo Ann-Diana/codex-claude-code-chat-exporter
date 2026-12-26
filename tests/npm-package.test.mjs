@@ -1,0 +1,134 @@
+// Packs the npm package, installs it into an empty project and exports with it.
+// Installing downloads the dependencies, so this suite is separate from `npm test`.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test, { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const packageJson = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package.json"), "utf8"));
+const command = "codex-claude-code-chat-exporter";
+const npmCli = process.env.npm_execpath;
+assert.ok(npmCli, "Run this suite with: npm run test:npm");
+// Settings of the surrounding `npm run` would otherwise point the nested npm at this repository.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name)));
+
+let temp;
+let consumer;
+let packedFiles;
+
+function npm(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [npmCli, ...args], { cwd, env, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      if (error && typeof error.code !== "number") reject(error);
+      else resolve({ code: error ? error.code : 0, stdout, stderr });
+    });
+  });
+}
+
+// Starts the installed command the way npx does, through the shim or link that npm created.
+const run = (...args) => npm(["exec", "--offline", "--", command, ...args], consumer);
+
+async function filesBelow(directory) {
+  const entries = await fs.readdir(directory, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+}
+
+async function writeJsonl(file, rows) {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+}
+
+before(async () => {
+  temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "npm-package-")));
+  consumer = path.join(temp, "consumer project");
+  await fs.mkdir(consumer);
+  await fs.writeFile(path.join(consumer, "package.json"), '{ "name": "consumer", "version": "1.0.0", "private": true }\n');
+
+  const packed = await npm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], repositoryRoot);
+  assert.equal(packed.code, 0, packed.stderr);
+  // npm 12 reports an object keyed by package name, older versions an array.
+  const [report] = Object.values(JSON.parse(packed.stdout));
+  packedFiles = report.files.map((file) => file.path);
+
+  const installed = await npm(["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(temp, report.filename)], consumer);
+  assert.equal(installed.code, 0, installed.stderr);
+});
+
+after(async () => {
+  if (temp) await fs.rm(temp, { recursive: true, force: true });
+});
+
+test("the package contains only the command line, its fonts and the package documents", async () => {
+  const listed = async (directory) => (await fs.readdir(path.join(repositoryRoot, directory))).map((name) => `${directory}/${name}`);
+  const expected = ["LICENSE", "README.md", "package.json", ...await listed("bin"), ...await listed("lib"), ...await listed("fonts")];
+  assert.deepEqual([...packedFiles].sort(), expected.sort());
+  // A carriage return after the interpreter line would break the command on Linux and macOS.
+  const installed = await fs.readFile(path.join(consumer, "node_modules", command, packageJson.bin[command]), "utf8");
+  assert.ok(installed.startsWith("#!/usr/bin/env node\n"));
+});
+
+test("the installed command shows its version and help and rejects an unknown source", async () => {
+  assert.equal((await run("--version")).stdout.trim(), packageJson.version);
+  assert.equal((await run("codex", "--version")).stdout.trim(), packageJson.version);
+  const help = await run("--help");
+  assert.equal(help.code, 0);
+  for (const source of ["codex", "claude"]) {
+    assert.ok(help.stdout.includes(`npx ${command} ${source} --list`), source);
+    const sourceHelp = await run(source, "--help");
+    assert.equal(sourceHelp.code, 0, source);
+    assert.ok(sourceHelp.stdout.includes("Usage:"), source);
+  }
+  for (const args of [[], ["other"]]) {
+    const refused = await run(...args);
+    assert.equal(refused.code, 2);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /codex or claude/);
+  }
+});
+
+test("the installed command passes on the exit codes of both tools", async () => {
+  const codex = await run("codex", "--unknown", "--report-format", "json");
+  assert.equal(codex.code, 2);
+  assert.ok(codex.stderr.includes("CLI_UNKNOWN_OPTION"));
+  const claude = await run("claude", "--unknown");
+  assert.equal(claude.code, 2);
+  assert.ok(claude.stderr.includes("USAGE"));
+});
+
+test("the installed command exports Codex sessions to every format", async () => {
+  const timestamp = "2026-08-01T10:00:00Z";
+  const codexHome = path.join(temp, "codex home");
+  await writeJsonl(path.join(codexHome, "sessions", "rollout-1.jsonl"), [
+    { type: "session_meta", timestamp, payload: { id: "npm-package-1", cwd: "/Synthetic/Project", timestamp } },
+    { type: "response_item", timestamp, payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Synthetic question." }] } },
+    { type: "response_item", timestamp, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Synthetic answer." }] } },
+  ]);
+  const output = path.join(temp, "codex export");
+  const result = await run("codex", "--codex-home", codexHome, "--all", "--profile", "complete", "--format", "docx,pdf", "--out", output, "--report-format", "json");
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).kind, "export-result");
+  const files = await filesBelow(output);
+  for (const extension of [".md", ".html", ".docx", ".pdf", ".jsonl"]) assert.ok(files.some((name) => name.endsWith(extension)), extension);
+  assert.equal(files.includes("EXPORT_INCOMPLETE.txt"), false);
+});
+
+test("the installed command exports Claude Code sessions to every format", async () => {
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const base = { sessionId, cwd: "/work/alpha", version: "2.0.0", timestamp: "2026-08-01T10:00:00.000Z" };
+  const claudeHome = path.join(temp, "claude home");
+  await writeJsonl(path.join(claudeHome, "projects", "-work-alpha", `${sessionId}.jsonl`), [
+    { ...base, type: "user", uuid: "u1", parentUuid: null, message: { role: "user", content: "Synthetic question." } },
+    { ...base, type: "assistant", uuid: "a1", parentUuid: "u1", message: { id: "m1", role: "assistant", model: "synthetic", content: [{ type: "text", text: "Synthetic answer." }] } },
+  ]);
+  const output = path.join(temp, "claude export");
+  const result = await run("claude", "--claude-home", claudeHome, "--all", "--format", "docx,pdf", "--out", output, "--json");
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).exportedSessionCount, 1);
+  const files = await filesBelow(output);
+  for (const extension of [".md", ".html", ".docx", ".pdf", ".jsonl"]) assert.ok(files.some((name) => name.endsWith(extension)), extension);
+  assert.equal(files.includes("EXPORT_INCOMPLETE.txt"), false);
+});

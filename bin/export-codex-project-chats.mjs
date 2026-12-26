@@ -105,7 +105,7 @@ import { REDACTION_PATTERNS, redactSecrets } from "../lib/secret-redaction.mjs";
 import { markdownMetadata, mdCell } from "../lib/markdown-escape.mjs";
 import { historyProjectIdentity, recordedPathIdentity, sameRecordedPathIdentity } from "../lib/recorded-path-identity.mjs";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const EXPORT_PROFILE = Object.freeze({
   COMPLETE: "complete",
   READABLE: "readable",
