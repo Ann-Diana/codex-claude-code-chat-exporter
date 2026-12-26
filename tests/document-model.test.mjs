@@ -237,6 +237,20 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "notes", "file-link"], ["text", " end"]]],
     ["[a](https://example.invalid/(x\n) [b](https://example.invalid/b)",
       [["text", "[a](https://example.invalid/(x\n) "], ["link", "b", "https://example.invalid/b"]]],
+    [String.raw`see [a](/srv/demo/a\(b.docx) end`,
+      [["text", "see "], ["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\(b\(c\).docx) and [w](https://example.invalid/w_(x))`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "w", "https://example.invalid/w_(x)"]]],
+    [String.raw`([a](/srv/demo/a\(b.docx) and [c](/srv/demo/c.docx))`,
+      [["text", "("], ["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"], ["text", ")"]]],
+    [String.raw`[a](C:\Demo\(b.docx) and [c](C:\Demo\(x86)\c.docx) end`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\(1\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`(see [folder](C:\(old\(new\\) today).`,
+      [["text", "(see "], ["link", "folder", "file-link"], ["text", " today)."]]],
+    [String.raw`[w](https://example.invalid/a\(b) end`,
+      [["text", String.raw`[w](https://example.invalid/a\(b) end`]]],
   ];
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
@@ -537,10 +551,15 @@ test("document titles hide the link targets that the message text hides", () => 
     { name: "same text in code and as a link", prompt: "Use `[a](/x)` and [a](/x)", title: "Use `[a](/x)` and a" },
     { name: "blank label", prompt: "[ ](C:\\Private Docs\\a.md)", title: "[local file not included]" },
     { name: "web links only", prompt: "Read [a](https://example.invalid/a) and [b](https://example.invalid/b)", title: "Read [a](https://example.invalid/a) and [b](https://example.invalid/b)" },
-    { name: "target that is still open at the search limit", prompt: `Check [notes](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md) and more`, title: "Check notes…" },
-    { name: "local target after an open web address at the search limit", prompt: `[a](https://example.invalid/[b](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md)`, title: "a…" },
+    { name: "target across the search limit", prompt: `Check [notes](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md) and more`, title: "Check notes and more" },
+    { name: "local target after an open web address at the search limit", prompt: `[a](https://example.invalid/[b](C:/${"Private Docs/".repeat(MAX_TITLE_SOURCE_LENGTH)}a.md)`, title: "[a](https://example.invalid/b" },
     { name: "local link after a long message part", prompt: `[a](/srv/Private Docs/a.md) ${filler}`, title: shorten(`a ${filler}`) },
-    { name: "local link after more white space than is searched", prompt: `${" ".repeat(MAX_TITLE_SOURCE_LENGTH + 1)}[a](/srv/Private Docs/a.md)`, title: "…" },
+    { name: "local link after more white space than is searched", prompt: `${" ".repeat(MAX_TITLE_SOURCE_LENGTH + 1)}[a](/srv/Private Docs/a.md)`, title: "a" },
+    { name: "label across lines and the search limit", prompt: `${"x".repeat(100)} ${filler}[my\nnotes](/srv/Private Docs/a.md)`, title: `${"x".repeat(95)}…` },
+    ...[-1, 0, 1].map((offset) => {
+      const start = String.raw`Check [notes](/srv/Private Docs/plan\(draft.docx) today. `;
+      return { name: `line that ends ${offset} units after the search limit`, prompt: start + "x".repeat(MAX_TITLE_SOURCE_LENGTH + offset - start.length), title: `Check notes today. ${"x".repeat(76)}…` };
+    }),
   ];
   for (const { name, prompt, title } of unicodeTitleCases(96)) assert.equal(deriveDocumentTitle(prompt, (text) => shortenTitle(text, 96)), title, name);
   for (const { name, prompt, title } of cases) {
@@ -665,6 +684,26 @@ test("many backtick runs of different lengths are parsed in linear time", () => 
     assert.deepEqual(summary(parseDocumentBlocks(`\\\`${span}${link}`)[0].inlines), [["text", `\\\`${span}`], linkInline]);
     assert.deepEqual(summary(parseDocumentBlocks(`${code} ${link} ${other}`)[0].inlines), [["text", `${code} `], linkInline, ["text", ` ${other}`]]);
   }
+});
+
+test("titles hide the same link targets as the message at any distance from the search limit", () => {
+  const target = String.raw`[my notes](/srv/Private Docs/plan\(draft.docx) end`;
+  for (const lineBreak of ["\n", "\r\n"]) {
+    for (let before = MAX_TITLE_SOURCE_LENGTH - target.length - 4; before < MAX_TITLE_SOURCE_LENGTH + 4; before += 1) {
+      const prompt = `${"a ".repeat(before / 2)}${lineBreak}${target}${lineBreak}${lineBreak}${target}`;
+      const shown = deriveDocumentTitle(prompt, (text) => text.slice(-60));
+      for (const marker of LOCAL_TARGET_MARKERS) assert.ok(!shown.includes(marker), `${before}: ${shown}`);
+    }
+  }
+});
+
+test("many escaped parentheses in link targets are parsed in linear time", () => {
+  const started = Date.now();
+  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\("]) {
+    const text = part.repeat(100000);
+    for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
+  }
+  assert.ok(Date.now() - started < 10000);
 });
 
 test("large or hostile tables are parsed in linear time without losing text", () => {

@@ -20,6 +20,8 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "UNC path", prompt: "Please check [notes](\\\\files\\SecretShare\\plan.docx)", title: "Please check notes" },
   { name: "file: address", prompt: "Please check [notes](file:///C:/Private%20Docs/plan.docx)", title: "Please check notes" },
   { name: "relative path", prompt: "Please check [notes](Private Docs/plan.docx)", title: "Please check notes" },
+  { name: "escaped parenthesis in a path", prompt: "Please check [notes](/srv/Private Docs/plan\\(draft.docx) today", title: "Please check notes today" },
+  { name: "open parenthesis after a folder separator", prompt: "Please check [notes](C:\\Private Docs\\(draft.docx) today", title: "Please check notes today" },
   { name: "several local links", prompt: "Compare [a](C:\\Private Docs\\a.md), [b](/srv/Private Docs/b.md) and [c](\\\\files\\SecretShare\\c.md)", title: "Compare a, b and c" },
   { name: "local link and web link", prompt: "Compare [a](C:\\Private Docs\\a.md) with [b](https://example.invalid/b)", title: "Compare a with [b](https://example.invalid/b)" },
   { name: "target far beyond the title limit", prompt: `Please check [notes](C:/${LONG_FOLDER}plan.docx) before Friday`, title: "Please check notes before Friday" },
@@ -29,7 +31,7 @@ export const DOCUMENT_TITLE_CASES = [
 ];
 
 // Characters around the places where a title of `limit` UTF-16 units is cut and
-// where the searched part of a message ends. `recorded` is the title that all
+// where the searched part of a message reaches its limit. `recorded` is the title that all
 // other output keeps, if it is not the start of the message.
 export function unicodeTitleCases(limit) {
   const link = "[a](/test) ";
@@ -43,9 +45,9 @@ export function unicodeTitleCases(limit) {
       { name: `${name} one unit after the title limit`, prompt: `${link}${"A".repeat(count + 1)}${character} end`, title: `a ${"A".repeat(count + 1)}…` },
       { name: `${name} that ends at the title limit`, prompt: `${link}${"A".repeat(count)}${character}`, title: `a ${"A".repeat(count)}${character}` },
       { name: `${name} across the title limit without a link`, prompt: `${"A".repeat(limit - 2)}${character} end`, title: `${"A".repeat(limit - 2)}…`, recorded: `${"A".repeat(limit - 2)}…` },
-      { name: `${name} across the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 1)}${character} end`, title: "a" },
-      { name: `${name} one unit before the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 2)}${character} end`, title: `a ${character}` },
-      { name: `${name} one unit after the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH)}${character} end`, title: "a" },
+      { name: `${name} across the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 1)}${character} end`, title: `a ${character} end` },
+      { name: `${name} one unit before the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 2)}${character} end`, title: `a ${character} end` },
+      { name: `${name} one unit after the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH)}${character} end`, title: `a ${character} end` },
     );
   }
   for (const character of ["A", "ä"]) {
@@ -57,6 +59,7 @@ export function unicodeTitleCases(limit) {
 const REQUEST = "Check [notes](/srv/Private Docs/Plan.docx) today";
 const CUT_REQUEST = "Check [notes](/srv/Private Docs/Pl";
 const WEB_LINK = "[API](https://example.invalid/)";
+const LONG_LABEL_LINE = `[[${"my ".repeat(MAX_TITLE_SOURCE_LENGTH / 2)}]`;
 
 // Titles in the Codex session index next to the first message. `chosen` marks a
 // title that the user gave, so it stays as it is.
@@ -79,6 +82,8 @@ export const INDEX_TITLE_CASES = [
   { name: "chosen title with a label line", prompt: `[Plan]\n${REQUEST}`, indexed: "Read [notes](/srv/Private Docs/Pl…", title: "Read [notes](/srv/Private Docs/Pl…", chosen: true },
   { name: "label that looks like a technical line", prompt: "[[Plan]](/srv/Private Docs/a.md)\nMore", recorded: "[[Plan]](/srv/Private Docs/a.md)", title: "[Plan]" },
   { name: "label that starts on a technical line", prompt: "[[my]\nnotes](/srv/Private Docs/a.md) today", recorded: "notes](/srv/Private Docs/a.md) today", title: "notes today" },
+  { name: "label that starts on a long technical line", prompt: `${LONG_LABEL_LINE}\nnotes](/srv/Private Docs/a.md) today`, recorded: "notes](/srv/Private Docs/a.md) today", title: "notes today" },
+  { name: "cut index title with a label that starts on a long technical line", prompt: `${LONG_LABEL_LINE}\nnotes](/srv/Private Docs/a.md) today`, indexed: "notes](/srv/Private Docs/a…", title: "notes today" },
   { name: "web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK}`, title: `See ${WEB_LINK}` },
   { name: "cut after a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK} and…`, title: `See ${WEB_LINK} and…` },
   { name: "cut inside a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: "See [API](https://example.inv…", title: "See [API](https://example.inv…" },
