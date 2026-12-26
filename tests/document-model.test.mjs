@@ -18,6 +18,7 @@ import {
   createSessionDocumentHeader,
   deriveDocumentTitle,
   inlineDisplayText,
+  parseDocumentBlocks,
   shortenTitle,
   tableColumnShares,
 } from "../lib/document-model.mjs";
@@ -641,6 +642,28 @@ test("column shares follow the content, stay positive and add up to the page wid
   for (const values of [uneven, crowded, shares(["|||", "|---|---|"].map((line, index) => index ? line : "| | |"))]) {
     assert.ok(values.every(value => value > 0));
     assert.ok(Math.abs(total(values) - 1) < 1e-9);
+  }
+});
+
+test("many backtick runs of different lengths are parsed in linear time", () => {
+  const runs = Array.from({ length: 2896 }, (_, index) => `${"`".repeat(index + 1)}a`).join("");
+  const link = "[docs](https://example.invalid/)";
+  const linkInline = ["link", "docs", "https://example.invalid/"];
+  const summary = (inlines) => inlines.map((inline) => inline.kind === "link" ? ["link", inline.label, inline.target] : ["text", inline.text]);
+  const started = Date.now();
+  const [paragraph] = parseDocumentBlocks(`${link} ${runs} ${link}`);
+  assert.deepEqual(summary(paragraph.inlines), [linkInline, ["text", ` ${runs} `], linkInline]);
+  const { blocks: [table] } = tableMessage(["| a | b |", "|---|---|", `| 1 | ${runs} |`]);
+  assert.equal(tableText(table)[1][1], runs);
+  assert.ok(Date.now() - started < 5000);
+
+  // Each code span ends at the next run of the same length. An escaped backtick does not count.
+  for (const code of ["`", "``"]) {
+    const other = code === "`" ? "``" : "`";
+    const span = `${code} ${link} ${other} ${link} ${code} `;
+    assert.deepEqual(summary(parseDocumentBlocks(span + link)[0].inlines), [["text", span], linkInline]);
+    assert.deepEqual(summary(parseDocumentBlocks(`\\\`${span}${link}`)[0].inlines), [["text", `\\\`${span}`], linkInline]);
+    assert.deepEqual(summary(parseDocumentBlocks(`${code} ${link} ${other}`)[0].inlines), [["text", `${code} `], linkInline, ["text", ` ${other}`]]);
   }
 });
 
