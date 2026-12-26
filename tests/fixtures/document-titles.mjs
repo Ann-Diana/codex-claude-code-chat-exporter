@@ -31,7 +31,7 @@ export const DOCUMENT_TITLE_CASES = [
 ];
 
 // Characters around the places where a title of `limit` UTF-16 units is cut and
-// where the searched part of a message ends. `recorded` is the title that all
+// where the searched part of a message reaches its limit. `recorded` is the title that all
 // other output keeps, if it is not the start of the message.
 export function unicodeTitleCases(limit) {
   const link = "[a](/test) ";
@@ -45,9 +45,9 @@ export function unicodeTitleCases(limit) {
       { name: `${name} one unit after the title limit`, prompt: `${link}${"A".repeat(count + 1)}${character} end`, title: `a ${"A".repeat(count + 1)}…` },
       { name: `${name} that ends at the title limit`, prompt: `${link}${"A".repeat(count)}${character}`, title: `a ${"A".repeat(count)}${character}` },
       { name: `${name} across the title limit without a link`, prompt: `${"A".repeat(limit - 2)}${character} end`, title: `${"A".repeat(limit - 2)}…`, recorded: `${"A".repeat(limit - 2)}…` },
-      { name: `${name} across the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 1)}${character} end`, title: "a" },
-      { name: `${name} one unit before the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 2)}${character} end`, title: `a ${character}` },
-      { name: `${name} one unit after the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH)}${character} end`, title: "a" },
+      { name: `${name} across the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 1)}${character} end`, title: `a ${character} end` },
+      { name: `${name} one unit before the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH - 2)}${character} end`, title: `a ${character} end` },
+      { name: `${name} one unit after the search limit`, prompt: `${searched(MAX_TITLE_SOURCE_LENGTH)}${character} end`, title: `a ${character} end` },
     );
   }
   for (const character of ["A", "ä"]) {
