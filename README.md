@@ -256,7 +256,7 @@ Manual extension acceptance currently covers local VS Code Desktop on Windows. O
 - [Shared document model and DOCX](docs/document-model-and-docx.md) – OOXML, links and image behavior
 - [Shared document model and PDF](docs/document-model-and-pdf.md) – direct rendering, fonts and glyph fallback
 - [Packaged VSIX test plan](integrations/vscode/PACKAGED_TEST_PLAN.md) – offline package checks
-- [Changelog](CHANGELOG.md) – published history and current Unreleased work
+- [Changelog](CHANGELOG.md) – release history and VS Code extension changes
 
 Run the complete automated suite with `npm test`.
 

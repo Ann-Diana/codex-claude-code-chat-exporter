@@ -14,7 +14,7 @@ The required invariants are:
 - source and output remain separate across canonical paths and supported link/alias checks;
 - temporary files are unique to and verifiably owned by the current run;
 - cleanup removes only files proven to belong to that run;
-- the target filesystem passes an in-place exclusive hard-link identity/content probe before session streams are opened;
+- the export core runs an in-place exclusive hard-link identity/content probe on the target filesystem before it opens session streams for export. Read-only discovery and interactive selection may happen earlier;
 - decoded asset filenames and types come only from decoded SHA-256 and a bounded internal raster allowlist; unknown or active content is never rendered automatically;
 - DOCX permits only bounded canonical HTTP/HTTPS hyperlink relationships; external image/media/resource relationships, local or active link schemes, macros, and other active content are rejected, and remote targets are never fetched;
 - PDF permits only bounded canonical HTTP/HTTPS URI actions; external images, file/launch/JavaScript actions, forms, embedded files, and other active content are not produced, and remote targets are never fetched;
@@ -44,7 +44,7 @@ Active filesystem races by another process running under the same user account a
 
 ## Redaction limits
 
-Markdown applies best-effort masking for some token shapes and long base64-like values. It can miss names, paths, addresses, customer data, source code, proprietary text, and credentials. Raw JSONL is byte-preserving and unredacted. Decoded assets preserve their original bytes. Raw files, both manifests, and `assets/` are not share-safe.
+By default, Markdown applies best-effort masking for some token shapes and long base64-like values. It can miss names, paths, addresses, customer data, source code, proprietary text, and credentials. Raw JSONL is byte-preserving and unredacted. Decoded assets preserve their original bytes. Raw files, both manifests, and `assets/` are not share-safe.
 
 ## Safe use
 
