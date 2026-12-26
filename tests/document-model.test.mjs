@@ -237,6 +237,18 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "notes", "file-link"], ["text", " end"]]],
     ["[a](https://example.invalid/(x\n) [b](https://example.invalid/b)",
       [["text", "[a](https://example.invalid/(x\n) "], ["link", "b", "https://example.invalid/b"]]],
+    [String.raw`see [a](/srv/demo/a\(b.docx) end`,
+      [["text", "see "], ["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\(b\(c\).docx) and [w](https://example.invalid/w_(x))`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "w", "https://example.invalid/w_(x)"]]],
+    [String.raw`([a](/srv/demo/a\(b.docx) and [c](/srv/demo/c.docx))`,
+      [["text", "("], ["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"], ["text", ")"]]],
+    [String.raw`[a](C:\Demo\(b.docx) and [c](C:\Demo\(x86)\c.docx) end`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\(1\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[w](https://example.invalid/a\(b) end`,
+      [["text", String.raw`[w](https://example.invalid/a\(b) end`]]],
   ];
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
@@ -665,6 +677,15 @@ test("many backtick runs of different lengths are parsed in linear time", () => 
     assert.deepEqual(summary(parseDocumentBlocks(`\\\`${span}${link}`)[0].inlines), [["text", `\\\`${span}`], linkInline]);
     assert.deepEqual(summary(parseDocumentBlocks(`${code} ${link} ${other}`)[0].inlines), [["text", `${code} `], linkInline, ["text", ` ${other}`]]);
   }
+});
+
+test("many escaped parentheses in link targets are parsed in linear time", () => {
+  const started = Date.now();
+  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) "]) {
+    const text = part.repeat(100000);
+    for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
+  }
+  assert.ok(Date.now() - started < 10000);
 });
 
 test("large or hostile tables are parsed in linear time without losing text", () => {

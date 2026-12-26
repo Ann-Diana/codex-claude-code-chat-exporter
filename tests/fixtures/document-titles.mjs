@@ -20,6 +20,8 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "UNC path", prompt: "Please check [notes](\\\\files\\SecretShare\\plan.docx)", title: "Please check notes" },
   { name: "file: address", prompt: "Please check [notes](file:///C:/Private%20Docs/plan.docx)", title: "Please check notes" },
   { name: "relative path", prompt: "Please check [notes](Private Docs/plan.docx)", title: "Please check notes" },
+  { name: "escaped parenthesis in a path", prompt: "Please check [notes](/srv/Private Docs/plan\\(draft.docx) today", title: "Please check notes today" },
+  { name: "open parenthesis after a folder separator", prompt: "Please check [notes](C:\\Private Docs\\(draft.docx) today", title: "Please check notes today" },
   { name: "several local links", prompt: "Compare [a](C:\\Private Docs\\a.md), [b](/srv/Private Docs/b.md) and [c](\\\\files\\SecretShare\\c.md)", title: "Compare a, b and c" },
   { name: "local link and web link", prompt: "Compare [a](C:\\Private Docs\\a.md) with [b](https://example.invalid/b)", title: "Compare a with [b](https://example.invalid/b)" },
   { name: "target far beyond the title limit", prompt: `Please check [notes](C:/${LONG_FOLDER}plan.docx) before Friday`, title: "Please check notes before Friday" },
