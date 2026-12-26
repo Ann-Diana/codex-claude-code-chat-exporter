@@ -57,6 +57,7 @@ export function unicodeTitleCases(limit) {
 const REQUEST = "Check [notes](/srv/Private Docs/Plan.docx) today";
 const CUT_REQUEST = "Check [notes](/srv/Private Docs/Pl";
 const WEB_LINK = "[API](https://example.invalid/)";
+const LONG_LABEL_LINE = `[[${"my ".repeat(MAX_TITLE_SOURCE_LENGTH / 2)}]`;
 
 // Titles in the Codex session index next to the first message. `chosen` marks a
 // title that the user gave, so it stays as it is.
@@ -79,6 +80,8 @@ export const INDEX_TITLE_CASES = [
   { name: "chosen title with a label line", prompt: `[Plan]\n${REQUEST}`, indexed: "Read [notes](/srv/Private Docs/Pl…", title: "Read [notes](/srv/Private Docs/Pl…", chosen: true },
   { name: "label that looks like a technical line", prompt: "[[Plan]](/srv/Private Docs/a.md)\nMore", recorded: "[[Plan]](/srv/Private Docs/a.md)", title: "[Plan]" },
   { name: "label that starts on a technical line", prompt: "[[my]\nnotes](/srv/Private Docs/a.md) today", recorded: "notes](/srv/Private Docs/a.md) today", title: "notes today" },
+  { name: "label that starts on a long technical line", prompt: `${LONG_LABEL_LINE}\nnotes](/srv/Private Docs/a.md) today`, recorded: "notes](/srv/Private Docs/a.md) today", title: "notes today" },
+  { name: "cut index title with a label that starts on a long technical line", prompt: `${LONG_LABEL_LINE}\nnotes](/srv/Private Docs/a.md) today`, indexed: "notes](/srv/Private Docs/a…", title: "notes today" },
   { name: "web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK}`, title: `See ${WEB_LINK}` },
   { name: "cut after a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: `See ${WEB_LINK} and…`, title: `See ${WEB_LINK} and…` },
   { name: "cut inside a web link", prompt: `See ${WEB_LINK} and then the internal plan`, indexed: "See [API](https://example.inv…", title: "See [API](https://example.inv…" },
