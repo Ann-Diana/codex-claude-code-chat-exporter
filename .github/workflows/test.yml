@@ -26,7 +26,6 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
-      - run: npm run test:npm
 
   macos:
     name: test (macos-latest, 22)
@@ -39,5 +38,4 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
-      - run: npm run test:npm
       - run: node --check bin/export-codex-project-chats.mjs

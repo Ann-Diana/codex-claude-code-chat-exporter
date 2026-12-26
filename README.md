@@ -40,7 +40,7 @@ Choose a source with local Codex or Claude Code session data. The Windows launch
 
 - **VS Code extension:** VS Code Desktop 1.101+ and the Marketplace extension or a packaged VSIX. No separate Node.js installation is required.
 - **Windows launcher:** a prepared project checkout with package dependencies installed. At runtime, the launcher uses Node.js 22+ from `PATH` or the known Codex Desktop runtime.
-- **npx:** Node.js 22+. npm downloads the exporter and its dependencies on first use.
+- **npx:** Node.js 22+. npm downloads the exporter on first use.
 - **Direct CLI:** Node.js 22+ and installed package dependencies.
 
 DOCX and PDF generation does not require Microsoft Word or LibreOffice.
@@ -81,6 +81,14 @@ npx codex-claude-code-chat-exporter claude --all --profile readable --out C:\cx\
 ```
 
 On first use, npx asks before it downloads the package from npm. The export itself runs locally. If PowerShell blocks `npx.ps1`, write `npx.cmd` instead of `npx`.
+
+For scripts, add `--silent` directly after `npx`. It keeps npm's own notices out of the JSON output:
+
+```powershell
+npx --silent codex-claude-code-chat-exporter codex --list --report-format json
+```
+
+If you cancel with Ctrl+C, npx can end with its own exit code instead of 130.
 
 After the source, all options work as in the [Direct CLI](#direct-cli) and the [Claude Code guide](docs/claude-code-source.md). Add `--help` to see them.
 

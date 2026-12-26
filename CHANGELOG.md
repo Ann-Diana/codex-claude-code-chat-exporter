@@ -8,7 +8,7 @@ The VS Code extension has its own version numbers. Its changes since `v0.4.0` fo
 
 ## 0.5.0
 
-- Run the command line without cloning the repository: `npx codex-claude-code-chat-exporter codex` for Codex and `npx codex-claude-code-chat-exporter claude` for Claude Code, followed by the usual options. Node.js 22 or later is required. The package contains only the command line, its libraries and its fonts.
+- Run the command line without cloning the repository: `npx codex-claude-code-chat-exporter codex` for Codex and `npx codex-claude-code-chat-exporter claude` for Claude Code, followed by the usual options. Node.js 22 or later is required. The package contains only the command line, its fonts and the tested versions of all libraries, so later library updates arrive only with a new release.
 - Export local Claude Code sessions from the command line, by project, single session or all at once.
 - Include every export change listed below for the VS Code extension, such as `--session`, `--session-filter` and tables in Word and PDF.
 - Keep the existing scripts in `bin` and their options. The archive format stays at version 1.

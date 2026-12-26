@@ -1,5 +1,4 @@
-// Packs the npm package, installs it into an empty project and exports with it.
-// Installing downloads the dependencies, so this suite is separate from `npm test`.
+// Packs the npm package, installs it offline into an empty project and exports with it.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -13,6 +12,57 @@ const packageJson = JSON.parse(await fs.readFile(path.join(repositoryRoot, "pack
 const command = "codex-claude-code-chat-exporter";
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, "Run this suite with: npm run test:npm");
+// A new file belongs in the package only after it was added here on purpose.
+const OWN_FILES = [
+  "LICENSE",
+  "README.md",
+  "bin/codex-claude-code-chat-exporter.mjs",
+  "bin/export-claude-code-chats.mjs",
+  "bin/export-codex-project-chats.mjs",
+  "fonts/NotoEmoji-Variable.ttf",
+  "fonts/NotoSans-Bold.ttf",
+  "fonts/NotoSans-Italic.ttf",
+  "fonts/NotoSans-Regular.ttf",
+  "fonts/NotoSansMono-Regular.ttf",
+  "fonts/NotoSansSymbols-Regular.ttf",
+  "fonts/NotoSansSymbols2-Regular.ttf",
+  "fonts/OFL-EMOJI.txt",
+  "fonts/OFL-SYMBOLS.txt",
+  "fonts/OFL.txt",
+  "fonts/README.md",
+  "lib/archive-index.mjs",
+  "lib/archive-keys.mjs",
+  "lib/asset-store.mjs",
+  "lib/bounded-base64.mjs",
+  "lib/claude-code-export.mjs",
+  "lib/claude-code-source.mjs",
+  "lib/claude-display.mjs",
+  "lib/coverage-ledger.mjs",
+  "lib/document-model.mjs",
+  "lib/docx-renderer.mjs",
+  "lib/export-abort.mjs",
+  "lib/export-error.mjs",
+  "lib/export-generation.mjs",
+  "lib/image-dimension-probe.mjs",
+  "lib/jsonl-token-adapter.mjs",
+  "lib/markdown-escape.mjs",
+  "lib/model-history.mjs",
+  "lib/ooxml-text.mjs",
+  "lib/path-safety.mjs",
+  "lib/pdf-renderer.mjs",
+  "lib/pdf-structure.mjs",
+  "lib/product-name.mjs",
+  "lib/reading-asset-selection.mjs",
+  "lib/reading-content.mjs",
+  "lib/reading-projection.mjs",
+  "lib/recorded-path-identity.mjs",
+  "lib/rollout-source.mjs",
+  "lib/safe-publication.mjs",
+  "lib/secret-redaction.mjs",
+  "lib/session-record-reader.mjs",
+  "lib/verified-asset.mjs",
+  "package.json",
+];
 // Settings of the surrounding `npm run` would otherwise point the nested npm at this repository.
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name)));
 
@@ -30,7 +80,8 @@ function npm(args, cwd) {
 }
 
 // Starts the installed command the way npx does, through the shim or link that npm created.
-const run = (...args) => npm(["exec", "--offline", "--", command, ...args], consumer);
+// --silent keeps npm's own notices out of stderr, as the README recommends for JSON output.
+const run = (...args) => npm(["exec", "--silent", "--offline", "--", command, ...args], consumer);
 
 async function filesBelow(directory) {
   const entries = await fs.readdir(directory, { recursive: true, withFileTypes: true });
@@ -54,7 +105,8 @@ before(async () => {
   const [report] = Object.values(JSON.parse(packed.stdout));
   packedFiles = report.files.map((file) => file.path);
 
-  const installed = await npm(["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(temp, report.filename)], consumer);
+  // Offline and with an empty cache, the installation succeeds only if the package brings every dependency.
+  const installed = await npm(["install", "--offline", "--cache", path.join(temp, "empty cache"), "--ignore-scripts", "--no-audit", "--no-fund", path.join(temp, report.filename)], consumer);
   assert.equal(installed.code, 0, installed.stderr);
 });
 
@@ -63,12 +115,24 @@ after(async () => {
 });
 
 test("the package contains only the command line, its fonts and the package documents", async () => {
-  const listed = async (directory) => (await fs.readdir(path.join(repositoryRoot, directory))).map((name) => `${directory}/${name}`);
-  const expected = ["LICENSE", "README.md", "package.json", ...await listed("bin"), ...await listed("lib"), ...await listed("fonts")];
-  assert.deepEqual([...packedFiles].sort(), expected.sort());
+  const ownFiles = packedFiles.filter((file) => !file.startsWith("node_modules/"));
+  assert.deepEqual(ownFiles.sort(), [...OWN_FILES].sort());
   // A carriage return after the interpreter line would break the command on Linux and macOS.
   const installed = await fs.readFile(path.join(consumer, "node_modules", command, packageJson.bin[command]), "utf8");
   assert.ok(installed.startsWith("#!/usr/bin/env node\n"));
+});
+
+test("the package brings exactly the runtime dependencies of the lockfile", async () => {
+  assert.deepEqual([...packageJson.bundleDependencies].sort(), Object.keys(packageJson.dependencies).sort());
+  const lock = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package-lock.json"), "utf8"));
+  const locked = Object.entries(lock.packages).filter(([name, entry]) => name && !entry.dev).map(([name, entry]) => [name, entry.version]);
+  // A package folder follows directly after node_modules, with or without a scope.
+  const manifests = packedFiles.filter((file) => /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/@][^/]*\/package\.json$/.test(file));
+  const installed = await Promise.all(manifests.map(async (file) => {
+    const manifest = JSON.parse(await fs.readFile(path.join(consumer, "node_modules", command, file), "utf8"));
+    return [path.posix.dirname(file), manifest.version];
+  }));
+  assert.deepEqual(Object.fromEntries(installed.sort()), Object.fromEntries(locked.sort()));
 });
 
 test("the installed command shows its version and help and rejects an unknown source", async () => {
@@ -93,7 +157,8 @@ test("the installed command shows its version and help and rejects an unknown so
 test("the installed command passes on the exit codes of both tools", async () => {
   const codex = await run("codex", "--unknown", "--report-format", "json");
   assert.equal(codex.code, 2);
-  assert.ok(codex.stderr.includes("CLI_UNKNOWN_OPTION"));
+  assert.equal(codex.stdout, "");
+  assert.equal(JSON.parse(codex.stderr).code, "CLI_UNKNOWN_OPTION");
   const claude = await run("claude", "--unknown");
   assert.equal(claude.code, 2);
   assert.ok(claude.stderr.includes("USAGE"));
@@ -110,6 +175,7 @@ test("the installed command exports Codex sessions to every format", async () =>
   const output = path.join(temp, "codex export");
   const result = await run("codex", "--codex-home", codexHome, "--all", "--profile", "complete", "--format", "docx,pdf", "--out", output, "--report-format", "json");
   assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, "");
   assert.equal(JSON.parse(result.stdout).kind, "export-result");
   const files = await filesBelow(output);
   for (const extension of [".md", ".html", ".docx", ".pdf", ".jsonl"]) assert.ok(files.some((name) => name.endsWith(extension)), extension);
@@ -127,6 +193,7 @@ test("the installed command exports Claude Code sessions to every format", async
   const output = path.join(temp, "claude export");
   const result = await run("claude", "--claude-home", claudeHome, "--all", "--format", "docx,pdf", "--out", output, "--json");
   assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, "");
   assert.equal(JSON.parse(result.stdout).exportedSessionCount, 1);
   const files = await filesBelow(output);
   for (const extension of [".md", ".html", ".docx", ".pdf", ".jsonl"]) assert.ok(files.some((name) => name.endsWith(extension)), extension);

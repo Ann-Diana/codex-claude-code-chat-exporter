@@ -1091,8 +1091,12 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.deepEqual(rootPackage.devDependencies, { marked: "18.0.14", "mdast-util-from-markdown": "2.0.3" });
     assert.deepEqual(lock.packages[""].devDependencies, rootPackage.devDependencies);
     const productionPackage = structuredClone(rootPackage), productionLock = structuredClone(lock);
-    delete productionPackage.devDependencies;
-    delete productionLock.packages[""].devDependencies;
+    // The npm entry command is not part of the VSIX, so its metadata must not name it.
+    assert.ok(rootPackage.bin && lock.packages[""].bin && rootPackage.files);
+    for (const field of ["devDependencies", "bin", "files"]) {
+      delete productionPackage[field];
+      delete productionLock.packages[""][field];
+    }
     const developmentPaths = Object.entries(lock.packages).filter(([, entry]) => entry.dev === true).map(([name]) => name);
     assert.ok(developmentPaths.includes("node_modules/mdast-util-from-markdown"));
     assert.ok(developmentPaths.includes("node_modules/marked"));

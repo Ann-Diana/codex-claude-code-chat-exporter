@@ -588,10 +588,12 @@ async function packageExporterRuntime({ repoRoot, stage, stageOwned }) {
     runtimeHashes.set(normalized, hash);
   };
 
-  // Build-only dependencies must not leak through either files or runtime metadata.
+  // Build-only dependencies and the npm package settings must not leak through either files or runtime metadata.
   const productionPackage = structuredClone(packageJson), productionLock = structuredClone(packageLock);
-  delete productionPackage.devDependencies;
-  delete productionLock.packages[""].devDependencies;
+  for (const field of ["devDependencies", "bin", "files"]) {
+    delete productionPackage[field];
+    delete productionLock.packages[""][field];
+  }
   for (const [key, entry] of Object.entries(productionLock.packages)) if (entry.dev === true) delete productionLock.packages[key];
   for (const [relativePath, value, source] of [
     ["package.json", productionPackage, packageSource], ["package-lock.json", productionLock, lockSource],
