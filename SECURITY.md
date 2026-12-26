@@ -1,6 +1,6 @@
 # Security Policy
 
-This policy covers the export core, CLI, Windows launcher, experimental VS Code extension, and generated export files. Codex & Claude Code Chat Exporter processes private local conversations from Codex and Claude Code and is not a data-loss-prevention product.
+This policy covers the export core, CLI, Windows launcher, VS Code extension, and generated export files. Codex & Claude Code Chat Exporter processes private local conversations from Codex and Claude Code and is not a data-loss-prevention product.
 
 ## Security boundary
 
@@ -25,6 +25,7 @@ The required invariants are:
 - Codex project discovery tokenizes only bounded first-record `session_meta` or `turn_context` metadata and never scans later JSONL conversation records to infer a path; Windows workspace identity normalizes only lexical absolute-path representation differences and never performs basename, descendant, fuzzy or filesystem matching; recorded-project recovery uses only an explicitly selected exact cwd from that inventory, with adapter confirmation for a different workspace identity; stored cwd values never authorize filesystem collection or automatic fallback;
 - Claude Code checks home and parent link targets before discovery and uses the verified local path. Project history reserves a display budget before escaping text (64 Ki UTF-16 units per item, 1 Mi total). An oversized list stops with an explanation.
 - Claude Code routes a transcript by the first recorded working directory within its 16 MiB prefix limit (plus up to one 64 KiB read-ahead chunk). The VS Code picker may use remaining bytes from that allowance to check complete records at the start and end for a single session's display title. The recorded directory is an identifier, never a path for collecting workspace files. Titles are display-only; the original working directory and confirmed source inventory determine the project export;
+- the **Single Sessions…** list of both sources limits each entry before formatting it (64 Ki UTF-16 units per entry, 8 Mi in total). An oversized list stops with an explanation instead of leaving out entries;
 - source changes cause a retry or fail-closed error;
 - `raw_sha256` and `raw_verified_at` describe verification only at export time;
 - published Raw files remain mutable, so later use or a future importer must hash them again and reject a mismatch.

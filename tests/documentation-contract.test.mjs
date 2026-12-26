@@ -357,10 +357,10 @@ test("README profile matrix agrees with committed profile goldens", async () => 
 test("CHANGELOG published release statement matches its first release heading without Git history", async () => {
   const changelog = normalizeTextLineEndings(await fs.readFile(path.join(repositoryRoot, "CHANGELOG.md"), "utf8"));
   const lines = changelog.split("\n");
-  const unreleasedIndex = lines.indexOf("## Unreleased");
-  assert.ok(unreleasedIndex >= 0, "Unreleased heading is missing");
+  const extensionIndex = lines.indexOf("## VS Code extension since v0.4.0");
+  assert.ok(extensionIndex >= 0, "VS Code extension heading is missing");
 
-  const releaseHeading = lines.slice(unreleasedIndex + 1).find((line) => line.startsWith("## "));
+  const releaseHeading = lines.slice(extensionIndex + 1).find((line) => line.startsWith("## "));
   assert.ok(releaseHeading, "published release heading is missing");
   const headingText = releaseHeading.slice("## ".length);
   const separator = " – ";
@@ -369,7 +369,7 @@ test("CHANGELOG published release statement matches its first release heading wi
 
   const version = headingText.slice(0, separatorIndex);
   const date = headingText.slice(separatorIndex + separator.length);
-  const introduction = lines.slice(0, unreleasedIndex).join("\n");
+  const introduction = lines.slice(0, extensionIndex).join("\n");
   assert.ok(
     introduction.includes(`The latest published release is \`v${version}\`, dated ${date}.`),
     "published release statement must match the first release heading",
@@ -430,18 +430,22 @@ test("public documentation keeps scope, format, privacy and version contracts co
 
   const changelog = await fs.readFile(path.join(repositoryRoot, "CHANGELOG.md"), "utf8");
   const releasePreparation = changelog.slice(0, changelog.indexOf("## 0.2.0"));
-  assert.ok(releasePreparation.indexOf("## Unreleased") < releasePreparation.indexOf("## 0.3.1 – 2026-09-06"));
+  assert.ok(releasePreparation.indexOf("## VS Code extension since v0.4.0") < releasePreparation.indexOf("## 0.3.1 – 2026-09-06"));
   assert.ok(releasePreparation.includes("The latest published release is `v0.4.0`, dated 2026-09-23."));
 
-  const candidateNotes = version => {
-    const heading = ["0.2.35", "0.2.36", "0.2.37", "0.2.38", "0.2.39"].includes(version) ? "## " + version : `## ${version} – Unreleased`;
+  // The changelogs describe finished versions. A date marks a version that was published on its own.
+  const publicationDates = { "0.2.38": "2026-12-08", "0.2.32": "2026-12-04", "0.2.31": "2026-12-04" };
+  const datedVersion = (version) => version + (publicationDates[version] ? ` – ${publicationDates[version]}` : "");
+  for (const text of [changelog, extensionChangelog]) assert.equal(/^#.*(?:unreleased|candidate)/imu.test(text), false);
+  const extensionNotes = version => {
+    const heading = "## " + datedVersion(version);
     return markdownSection(extensionChangelog, heading).slice(heading.length).trim();
   };
-  const sources = markdownLinkTargets(candidateNotes("0.2.20"));
+  const sources = markdownLinkTargets(extensionNotes("0.2.20"));
   assert.ok(sources.some(target => target === "https://openai.com/daybreak/red-team/"), "the 0.2.20 notes must link to the Daybreak Red Team source");
-  const rootUnreleased = normalizeTextLineEndings(changelog).split("## Unreleased\n")[1].split("## 0.4.0 – 2026-09-23")[0].trim();
-  const candidates = ["0.2.39", "0.2.38", "0.2.37", "0.2.36", "0.2.35", "0.2.34", "0.2.33", "0.2.32", "0.2.31", "0.2.30", "0.2.29", "0.2.28", "0.2.27", "0.2.26", "0.2.25", "0.2.24", "0.2.23", "0.2.22", "0.2.21", "0.2.20"];
-  assert.equal(rootUnreleased, candidates.map(version => "### VS Code extension candidate " + version + "\n\n" + candidateNotes(version)).join("\n\n"));
+  const rootExtensionNotes = normalizeTextLineEndings(changelog).split("## VS Code extension since v0.4.0\n")[1].split("## 0.4.0 – 2026-09-23")[0].trim();
+  const versions = ["0.2.39", "0.2.38", "0.2.37", "0.2.36", "0.2.35", "0.2.34", "0.2.33", "0.2.32", "0.2.31", "0.2.30", "0.2.29", "0.2.28", "0.2.27", "0.2.26", "0.2.25", "0.2.24", "0.2.23", "0.2.22", "0.2.21", "0.2.20"];
+  assert.equal(rootExtensionNotes, versions.map(version => "### VS Code extension " + datedVersion(version) + "\n\n" + extensionNotes(version)).join("\n\n"));
 
   const rootPackage = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package.json"), "utf8"));
   const lockfile = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package-lock.json"), "utf8"));
