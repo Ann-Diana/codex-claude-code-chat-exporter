@@ -5,12 +5,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Reviewed notices for exact versions whose npm package lacks them, with the SHA-256 of their text
+// Reviewed notices for exact versions whose npm package lacks them and for the Unicode data, with the SHA-256 of their text
 // with LF line endings. A new version or a changed text needs a new review.
 const DOCUMENTED_NOTICES = new Map([
   ["brotli@1.3.3", "657e4a0991f97cbd3debe89a0b1d648c69d07cd46d5e62fdbd000bb91f96beaf"],
   ["dfa@1.2.0", "6b79cd64bf491daa3d22891d8aa55add2d4938db29a423d4c4d58b5c89ea2586"],
   ["fontkit@2.0.4", "a0470a77624648822df390d4676d75bbf57728bdca3347be7be251d950886409"],
+  ["unicode-data", "262924b9666458c043d7388f8f85d34d254f09dda0e3f1760f264e9b4efad67c"],
 ]);
 const NOTICE_DIRECTORY = fileURLToPath(new URL("./third-party-notices/", import.meta.url));
 const MIT_TEXT = /Permission is hereby granted, free of charge,.+THE SOFTWARE IS PROVIDED "AS IS".+OTHER DEALINGS IN THE SOFTWARE\./i;
@@ -132,11 +133,20 @@ export async function renderThirdPartyLicenses(repoRoot, packageLock) {
     for (const notice of notices) sections.push("", notice.text, "");
     sections.push("----", "");
   }
+  sections.push("Bundled Unicode data", "Declared license: Unicode License V3", "Source: documented notice for unicode-data", "", await readDocumentedNotice("unicode-data"), "", "----", "");
   for (const [title, fonts, file] of FONTS) {
     const text = await fs.readFile(path.join(repoRoot, "fonts", file), "utf8");
     sections.push(title, fonts, "Declared license: SIL Open Font License 1.1", `Source: fonts/${file}`, "", text, "", "----", "");
   }
   return `${sections.join("\n").replaceAll("\r\n", "\n").trimEnd()}\n`;
+}
+
+async function readDocumentedNotice(id) {
+  const text = (await fs.readFile(path.join(NOTICE_DIRECTORY, `${id.replace("@", "-")}.txt`), "utf8")).replaceAll("\r\n", "\n");
+  if (createHash("sha256").update(text).digest("hex") !== DOCUMENTED_NOTICES.get(id)) {
+    throw new Error(`The documented notice for ${id} differs from its reviewed text.`);
+  }
+  return text;
 }
 
 async function licenseNotices(repoRoot, lockPath, { name, version }) {
@@ -147,13 +157,7 @@ async function licenseNotices(repoRoot, lockPath, { name, version }) {
   if (licenseFiles.length) return Promise.all(licenseFiles.map(read));
 
   const id = `${name}@${version}`;
-  if (DOCUMENTED_NOTICES.has(id)) {
-    const text = (await fs.readFile(path.join(NOTICE_DIRECTORY, `${name}-${version}.txt`), "utf8")).replaceAll("\r\n", "\n");
-    if (createHash("sha256").update(text).digest("hex") !== DOCUMENTED_NOTICES.get(id)) {
-      throw new Error(`The documented notice for ${id} differs from its reviewed text.`);
-    }
-    return [{ source: `documented notice for ${id}`, text }];
-  }
+  if (DOCUMENTED_NOTICES.has(id)) return [{ source: `documented notice for ${id}`, text: await readDocumentedNotice(id) }];
 
   // Some packages carry the complete license text only in their README.
   const readme = files.find((file) => /^readme/i.test(file));

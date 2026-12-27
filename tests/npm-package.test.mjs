@@ -160,6 +160,11 @@ test("the package brings a complete license notice for every runtime dependency"
     const hasNotice = (await fs.readFile(path.join(decoder, file), "utf8")).includes("Copyright 2013 Google Inc.");
     assert.equal(brotli.includes(`\ndec/${file}\n`), hasNotice, file);
   }
+  const unicode = licenses.split("\n----\n").find((section) => section.includes("Bundled Unicode data"));
+  assert.ok(unicode.includes("Copyright © 1991-2026 Unicode, Inc."));
+  for (const name of ["fontkit", "linebreak", "pdfkit", "unicode-properties"]) {
+    assert.ok(unicode.includes(`\n${name}@${packageLock.packages[`node_modules/${name}`].version}`), name);
+  }
   for (const font of ["Noto Sans 2.015", "Noto Sans Symbols 2 2.008", "Noto Emoji 3.002"]) assert.ok(licenses.includes(font), font);
 });
 
@@ -207,7 +212,7 @@ test("a shortened or empty documented notice stops the package", async () => {
   await fs.cp(path.join(repositoryRoot, "scripts"), scripts, { recursive: true });
   const { renderThirdPartyLicenses } = await import(pathToFileURL(path.join(scripts, "third-party-licenses.mjs")).href);
   await renderThirdPartyLicenses(repositoryRoot, packageLock);
-  for (const id of ["brotli@1.3.3", "dfa@1.2.0", "fontkit@2.0.4"]) {
+  for (const id of ["brotli@1.3.3", "dfa@1.2.0", "fontkit@2.0.4", "unicode-data"]) {
     const file = path.join(scripts, "third-party-notices", `${id.replace("@", "-")}.txt`);
     const complete = await fs.readFile(file, "utf8");
     for (const changed of ["", complete.slice(0, complete.indexOf("Permission is hereby granted") + 80)]) {
