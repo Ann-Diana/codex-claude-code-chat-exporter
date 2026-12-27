@@ -321,12 +321,14 @@ test("DOCX and PDF titles taken from the first message hide local link targets",
     await fs.writeFile(path.join(codexHome, "session_index.jsonl"), `${index.map((item) => JSON.stringify(item)).join("\n")}\n`, "utf8");
     for (const exportProfile of ["complete", "readable"]) {
       const result = await exportArchive({ codexHome, scope: "all", outputDirectory: path.join(temp, exportProfile), exportProfile, documentFormats: ["docx", "pdf"] });
-      for (const [number, { name, prompt, indexed, recorded = indexed || prompt, title, chosen }] of cases.entries()) {
+      for (const [number, { name, prompt, indexed, recorded = indexed || prompt, title, body, web, chosen }] of cases.entries()) {
         const label = `${exportProfile}: ${name}`;
         const row = result.rows.find((session) => session.session_id === id(number));
-        const { documentText, ...titles } = await readDocumentTitles(result.outputDirectory, row);
+        const { documentText, linksTo, ...titles } = await readDocumentTitles(result.outputDirectory, row);
         assert.deepEqual(titles, { heading: title, property: title, pdf: title }, label);
         if (!chosen) assertNoLocalTarget(documentText, label);
+        if (body) assert.ok(documentText.includes(body), `${label}: the document keeps the visible text`);
+        if (web) assert.ok(linksTo(web), `${label}: the web link stays clickable`);
         assertCompleteCharacters(documentText, label);
         const full = recorded || prompt;
         assert.equal(row.title, full.length > 120 ? `${full.slice(0, 119).trimEnd()}…` : full, `${label}: the manifest keeps the recorded title`);
