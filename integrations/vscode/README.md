@@ -52,6 +52,8 @@ The packaged VSIX includes the exporter runtime. No separate Node.js installatio
 
 Open Extensions in VS Code Desktop, search for `ann-diana.codex-project-chat-exporter-vscode` and select **Install**. You can also open the [Marketplace listing](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode).
 
+The same extension is on [Open VSX](https://open-vsx.org/extension/ann-diana/codex-project-chat-exporter-vscode) for editors that use this registry. It has only been tested in VS Code Desktop.
+
 For manual installation of a version that is also available as a VSIX on GitHub Releases:
 
 1. Download that version's VSIX from a [published release](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/releases).
