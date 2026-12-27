@@ -249,6 +249,34 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "a", "file-link"], ["text", " end"]]],
     [String.raw`(see [folder](C:\(old\(new\\) today).`,
       [["text", "(see "], ["link", "folder", "file-link"], ["text", " today)."]]],
+    [String.raw`[a](/srv/demo/a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\)/b/c.docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\) b.docx) and [c](/srv/demo/c.docx)`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"]]],
+    [String.raw`([a](/srv/demo/a\)/b.docx) today) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", " today) end"]]],
+    [String.raw`[a](/srv/demo/a(b\)c)d) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](file:///srv/a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](C:/Demo/a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](C:\Demo\a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](C:\Demo\a\)\b\c.docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](\\server\share\a\).docx) end`,
+      [["link", "a", "network-path"], ["text", " end"]]],
+    [String.raw`(see [folder](C:\Demo\) for details) end`,
+      [["text", "(see "], ["link", "folder", "file-link"], ["text", " for details) end"]]],
+    [String.raw`(see [drive](C:\), then [folder](\\server\share\)). a) b)`,
+      [["text", "(see "], ["link", "drive", "file-link"], ["text", ", then "], ["link", "folder", "network-path"], ["text", "). a) b)"]]],
+    [String.raw`[a](/srv/demo/a\) and [b](https://example.invalid/b))`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "b", "https://example.invalid/b"], ["text", ")"]]],
+    [String.raw`[w](https://example.invalid/a\)b) end`,
+      [["link", "w", "https://example.invalid/a/"], ["text", "b) end"]]],
     [String.raw`[w](https://example.invalid/a\(b) end`,
       [["text", String.raw`[w](https://example.invalid/a\(b) end`]]],
   ];
@@ -699,7 +727,7 @@ test("titles hide the same link targets as the message at any distance from the 
 
 test("many escaped parentheses in link targets are parsed in linear time", () => {
   const started = Date.now();
-  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\("]) {
+  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\(", "[a](/x\\)", "[a](/x\\) ", "[a](C:\\x\\)y", "[a](C:\\x\\) y"]) {
     const text = part.repeat(100000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
