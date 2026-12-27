@@ -1,0 +1,15 @@
+{
+  "name": "ann-diana",
+  "description": "Plugins from the Codex & Claude Code Chat Exporter project.",
+  "owner": {
+    "name": "Ann-Diana"
+  },
+  "plugins": [
+    {
+      "name": "local-chat-exporter",
+      "source": "./plugins/local-chat-exporter",
+      "description": "Export local Codex and Claude Code chats to Markdown, HTML, Word and PDF.",
+      "category": "productivity"
+    }
+  ]
+}
