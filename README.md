@@ -80,7 +80,7 @@ npx codex-claude-code-chat-exporter codex --all --profile readable --out C:\cx\c
 npx codex-claude-code-chat-exporter claude --all --profile readable --out C:\cx\claude
 ```
 
-On first use, npx asks before it downloads the package from npm. The export itself runs locally. If PowerShell blocks `npx.ps1`, write `npx.cmd` instead of `npx`.
+On first use, npx asks before it downloads the package from npm. The export itself runs locally. If PowerShell blocks `npx.ps1`, write `npx.cmd` instead of `npx`. `npx.cmd` can misread paths that contain `&`, `%` or `^`; run the command in Git Bash for those.
 
 For scripts, add `--silent` directly after `npx`. It keeps npm's own notices out of the JSON output:
 
