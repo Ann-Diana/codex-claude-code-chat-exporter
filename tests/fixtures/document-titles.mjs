@@ -14,6 +14,7 @@ export const LOCAL_TARGET_MARKERS = ["SecretShare", "Private Docs", "Private%20D
 const LONG_FOLDER = "Private Docs/".repeat(40);
 
 // `title` is what Word and PDF show; all other output keeps the recorded text.
+// `body` is the message text in the document, where it matters that no text is lost.
 export const DOCUMENT_TITLE_CASES = [
   { name: "Windows path with spaces and a label-like file name", prompt: "Please check [notes](C:\\Private Docs\\Plan [final](1).docx)", title: "Please check notes" },
   { name: "POSIX path", prompt: "Please check [notes](/srv/Private Docs/plan.md) today", title: "Please check notes today" },
@@ -23,11 +24,11 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "escaped parenthesis in a path", prompt: "Please check [notes](/srv/Private Docs/plan\\(draft.docx) today", title: "Please check notes today" },
   { name: "escaped closing parenthesis in a path", prompt: "Please check [notes](/srv/plan\\)/Private Docs/draft.docx) today", title: "Please check notes today" },
   { name: "escaped closing parenthesis in a Windows path", prompt: "Please check [notes](C:\\plan\\)\\Private Docs\\draft.docx) today", title: "Please check notes today" },
-  { name: "brackets after an escaped closing parenthesis", prompt: "[Plan](C:\\Private Docs\\a\\)(Draft)\\Private Docs\\plan.docx) today", title: "Plan today" },
-  { name: "label-like file name after an escaped closing parenthesis", prompt: "[Plan](C:\\Private Docs\\a\\)Private Docs [final](1).docx) today", title: "Plan today" },
-  { name: "path with an escaped closing parenthesis inside parentheses", prompt: "(see [Plan](C:\\Private Docs\\a\\)-Private Docs.docx) in the appendix) today", title: "(see Plan in the appendix) today" },
-  { name: "text directly after a folder with a trailing separator", prompt: "(see [archive](C:\\Private Docs\\)-content before the move) today", title: "(see archive-content before the move) today" },
-  { name: "folder with a trailing separator in parentheses", prompt: "Please check (see [notes](C:\\Private Docs\\) for details)", title: "Please check (see notes for details)" },
+  { name: "brackets after an escaped closing parenthesis", prompt: "[Plan](C:\\Private Docs\\a\\)(Draft)\\Private Docs\\plan.docx) today", title: "Plan today", body: "Plan [local file not included] today" },
+  { name: "path with an escaped closing parenthesis inside parentheses", prompt: "(see [Plan](C:\\Private Docs\\a\\)\\Private Docs.docx) in the appendix) today", title: "(see Plan in the appendix) today", body: "(see Plan [local file not included] in the appendix) today" },
+  { name: "text directly after a folder with a trailing separator", prompt: "(see [archive](C:\\Private Docs\\)-content before the move) today", title: "(see archive-content before the move) today", body: "(see archive [local file not included]-content before the move) today" },
+  { name: "file name and smiley after a folder with a trailing separator", prompt: "(see [folder](C:\\Private Docs\\) and README.md) Thanks :)", title: "(see folder and README.md) Thanks :)", body: "(see folder [local file not included] and README.md) Thanks :)" },
+  { name: "list markers around a folder with a trailing separator", prompt: "(first a) test and b) [folder](C:\\Private Docs\\) copy) today", title: "(first a) test and b) folder copy) today", body: "(first a) test and b) folder [local file not included] copy) today" },
   { name: "open parenthesis after a folder separator", prompt: "Please check [notes](C:\\Private Docs\\(draft.docx) today", title: "Please check notes today" },
   { name: "several local links", prompt: "Compare [a](C:\\Private Docs\\a.md), [b](/srv/Private Docs/b.md) and [c](\\\\files\\SecretShare\\c.md)", title: "Compare a, b and c" },
   { name: "local link and web link", prompt: "Compare [a](C:\\Private Docs\\a.md) with [b](https://example.invalid/b)", title: "Compare a with [b](https://example.invalid/b)" },

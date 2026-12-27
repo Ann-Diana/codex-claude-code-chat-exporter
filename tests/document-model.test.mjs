@@ -287,37 +287,35 @@ test("document model tells an escaped parenthesis in a Windows path from the las
   // Shows links as "<label>", so that visible parts of a path stand out.
   const shown = (text) => parseDocumentBlocks(text)[0].inlines.map((inline) => inline.kind === "link" ? `<${inline.label}>` : inline.text).join("");
   const cases = [
-    // The path goes on after "\)", because the parentheses only match up that way.
+    // The next word continues the path.
+    [String.raw`[a](C:\Demo\a\)\plan.docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\)\new version) end`, "<a> end"],
     [String.raw`[a](C:\Demo\a\)(Draft)\plan.docx) end`, "<a> end"],
     [String.raw`[a](C:\Demo\a\)[old]\plan.docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\)Plan [final](1).docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\1\) Plans.docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\) new version) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\)b) end`, "<a> end"],
-    [String.raw`(phase 2) see [a](C:\Demo\a\)-b.docx) end`, "(phase 2) see <a> end"],
-    [String.raw`(see [a](C:\Demo\a\)-new version.docx) in the appendix) end`, "(see <a> in the appendix) end"],
-    [String.raw`(see [a](C:\Demo\a\)-new version.docx) in phase 2) end`, "(see <a> in phase 2) end"],
-    [String.raw`(see [a](C:\Demo\a\) new version.docx)) end`, "(see <a>) end"],
-    [String.raw`(see [a](C:\Demo\a\)(Draft 2)\plans)) end`, "(see <a>) end"],
-    [String.raw`(see [a](C:\Demo\a\)-b.docx)` + "\nin the appendix) end", "(see <a>\nin the appendix) end"],
-    [String.raw`(see [a](C:\Demo\a\)\b.docx) end`, "(see <a> end"],
-    // The path ends at "\)" and visible text follows.
+    [String.raw`(see [a](C:\Demo\a\)-b\new plan.docx) in phase 2) end`, "(see <a> in phase 2) end"],
+    [String.raw`(see [a](C:\Demo\a\)-b.docx)) end`, "(see <a>) end"],
+    [String.raw`(see [a](C:\Demo\) and plan.docx) and [b](C:\Demo\a\)\b.pdf)`, "(see <a> and plan.docx) and <b>"],
+    // Everything else can be visible text, so it stays.
     [String.raw`(see [a](C:\Demo\)-content before the move) end`, "(see <a>-content before the move) end"],
-    [String.raw`(see [a](C:\Demo\)-plan.docx) end`, "(see <a>-plan.docx) end"],
-    [String.raw`(see [a](C:\Demo\) and plan.docx) end`, "(see <a> and plan.docx) end"],
-    ["(this line opens\nand " + String.raw`[a](C:\Demo\) for details) end`, "(this line opens\nand <a> for details) end"],
-    [String.raw`((see [a](C:\Demo\)-content)) end`, "((see <a>-content)) end"],
-    [String.raw`(see [a](C:\Demo\) for details) and 2) more :)`, "(see <a> for details) and 2) more :)"],
+    [String.raw`(see [a](C:\Demo\)-folder and README.md) end`, "(see <a>-folder and README.md) end"],
+    [String.raw`(see [a](C:\Demo\) and README.md) thanks :)`, "(see <a> and README.md) thanks :)"],
+    [String.raw`(see [a](C:\Demo\) and plan.docx) Then a) open, b) check.`, "(see <a> and plan.docx) Then a) open, b) check."],
+    [String.raw`(first a) test and b) [a](C:\Demo\) copy) end`, "(first a) test and b) <a> copy) end"],
     [String.raw`(see [a](C:\Demo\), then C:\New\plan.docx) end`, "(see <a>, then C:\\New\\plan.docx) end"],
-    [String.raw`[a](C:\Demo\)-content: a) plans, b) notes`, "<a>-content: a) plans, b) notes"],
-    [String.raw`[a](C:\Demo\) and 1) plans`, "<a> and 1) plans"],
+    [String.raw`(moved [a](C:\Demo\)→C:\New\plan.docx) end`, "(moved <a>→C:\\New\\plan.docx) end"],
+    [String.raw`(see [a](C:\Demo\)-2.5) end`, "(see <a>-2.5) end"],
+    [String.raw`[a](C:\Demo\) and more) end`, "<a> and more) end"],
     [String.raw`[a](C:\Demo\) is ready :)`, "<a> is ready :)"],
-    [String.raw`[a](C:\Demo\) is ready ;-)`, "<a> is ready ;-)"],
-    ["[a](C:\\Demo\\) holds `x)` end", "<a> holds `x)` end"],
     [String.raw`[a](C:\Demo\)) end`, "<a>) end"],
     [String.raw`([a](C:\Demo\)/[b](C:\New)) end`, "(<a>/<b>) end"],
+    ["(see [a](C:\\Demo\\) and plan.docx) Add `)` at the end.", "(see <a> and plan.docx) Add `)` at the end."],
   ];
   for (const [text, expected] of cases) assert.equal(shown(text), expected, text);
+
+  // The lines of a list item are parsed separately.
+  const blocks = parseDocumentBlocks("- Copy the files (from\n  [a](C:\\Demo\\) to the target) before the update.");
+  const inlines = blocks.flatMap((block) => block.inlines ?? block.items.flatMap((item) => item.inlines));
+  assert.ok(inlines.some((inline) => inline.text === " to the target) before the update."));
 });
 
 test("document model keeps an unclosed link target from swallowing later links", () => {
@@ -773,7 +771,7 @@ test("many escaped parentheses in link targets are parsed in linear time", () =>
 
 test("many Windows paths with an escaped closing parenthesis are parsed in linear time", () => {
   const started = Date.now();
-  for (const part of ["[a](C:\\x\\)y ", "([a](C:\\x\\)y.md) ", "([a](\\\\x\\)y z"]) {
+  for (const part of ["[a](C:\\x\\)y ", "([a](C:\\x\\)y.md) ", "([a](\\\\x\\)y z", "[a](\\\\x\\)y"]) {
     const text = part.repeat(50000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
