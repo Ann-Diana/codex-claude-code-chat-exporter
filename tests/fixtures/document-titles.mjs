@@ -24,6 +24,8 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "escaped closing parenthesis in a path", prompt: "Please check [notes](/srv/plan\\)/Private Docs/draft.docx) today", title: "Please check notes today" },
   { name: "escaped closing parenthesis in a Windows path", prompt: "Please check [notes](C:\\plan\\)\\Private Docs\\draft.docx) today", title: "Please check notes today" },
   { name: "brackets after an escaped closing parenthesis", prompt: "[Plan](C:\\Private Docs\\a\\)(Draft)\\Private Docs\\plan.docx) today", title: "Plan today" },
+  { name: "label-like file name after an escaped closing parenthesis", prompt: "[Plan](C:\\Private Docs\\a\\)Private Docs [final](1).docx) today", title: "Plan today" },
+  { name: "path with an escaped closing parenthesis inside parentheses", prompt: "(see [Plan](C:\\Private Docs\\a\\)-Private Docs.docx) in the appendix) today", title: "(see Plan in the appendix) today" },
   { name: "text directly after a folder with a trailing separator", prompt: "(see [archive](C:\\Private Docs\\)-content before the move) today", title: "(see archive-content before the move) today" },
   { name: "folder with a trailing separator in parentheses", prompt: "Please check (see [notes](C:\\Private Docs\\) for details)", title: "Please check (see notes for details)" },
   { name: "open parenthesis after a folder separator", prompt: "Please check [notes](C:\\Private Docs\\(draft.docx) today", title: "Please check notes today" },

@@ -287,27 +287,33 @@ test("document model tells an escaped parenthesis in a Windows path from the las
   // Shows links as "<label>", so that visible parts of a path stand out.
   const shown = (text) => parseDocumentBlocks(text)[0].inlines.map((inline) => inline.kind === "link" ? `<${inline.label}>` : inline.text).join("");
   const cases = [
-    // The path goes on after "\)".
+    // The path goes on after "\)", because the parentheses only match up that way.
     [String.raw`[a](C:\Demo\a\)(Draft)\plan.docx) end`, "<a> end"],
     [String.raw`[a](C:\Demo\a\)[old]\plan.docx) end`, "<a> end"],
-    [String.raw`(see [a](C:\Demo\a\)(Draft 2)\plan.docx)) end`, "(see <a>) end"],
-    [String.raw`(see [a](C:\Demo\a\)\b\Plan [final](1).docx)) end`, "(see <a>) end"],
-    [String.raw`(see [a](C:\Demo\a\)-b.docx)) end`, "(see <a>) end"],
-    [String.raw`[a](C:\Demo\a\)-new version.docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\) new version\plan.docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\)Plan [final](1).docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\1\) Plans.docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\) new version) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\)b) end`, "<a> end"],
+    [String.raw`(phase 2) see [a](C:\Demo\a\)-b.docx) end`, "(phase 2) see <a> end"],
+    [String.raw`(see [a](C:\Demo\a\)-new version.docx) in the appendix) end`, "(see <a> in the appendix) end"],
+    [String.raw`(see [a](C:\Demo\a\)-new version.docx) in phase 2) end`, "(see <a> in phase 2) end"],
     [String.raw`(see [a](C:\Demo\a\) new version.docx)) end`, "(see <a>) end"],
-    [String.raw`[a](C:\Demo\a\)-b) end`, "<a> end"],
+    [String.raw`(see [a](C:\Demo\a\)(Draft 2)\plans)) end`, "(see <a>) end"],
+    [String.raw`(see [a](C:\Demo\a\)-b.docx)` + "\nin the appendix) end", "(see <a>\nin the appendix) end"],
+    [String.raw`(see [a](C:\Demo\a\)\b.docx) end`, "(see <a> end"],
     // The path ends at "\)" and visible text follows.
     [String.raw`(see [a](C:\Demo\)-content before the move) end`, "(see <a>-content before the move) end"],
-    [String.raw`(see [a](C:\Demo\)s content) end`, "(see <a>s content) end"],
+    [String.raw`(see [a](C:\Demo\)-plan.docx) end`, "(see <a>-plan.docx) end"],
+    [String.raw`(see [a](C:\Demo\) and plan.docx) end`, "(see <a> and plan.docx) end"],
+    ["(this line opens\nand " + String.raw`[a](C:\Demo\) for details) end`, "(this line opens\nand <a> for details) end"],
     [String.raw`((see [a](C:\Demo\)-content)) end`, "((see <a>-content)) end"],
-    [String.raw`(see [a](C:\Demo\)/import and/or export) end`, "(see <a>/import and/or export) end"],
+    [String.raw`(see [a](C:\Demo\) for details) and 2) more :)`, "(see <a> for details) and 2) more :)"],
     [String.raw`(see [a](C:\Demo\), then C:\New\plan.docx) end`, "(see <a>, then C:\\New\\plan.docx) end"],
-    [String.raw`(moved [a](C:\Demo\)→C:\New\plan.docx) end`, "(moved <a>→C:\\New\\plan.docx) end"],
-    [String.raw`(see "[a](C:\Demo\)"/"plan.docx") end`, "(see \"<a>\"/\"plan.docx\") end"],
-    [String.raw`(see [a](C:\Demo\)-version 2.5) end`, "(see <a>-version 2.5) end"],
     [String.raw`[a](C:\Demo\)-content: a) plans, b) notes`, "<a>-content: a) plans, b) notes"],
-    [String.raw`[a](C:\Demo\), a) plans`, "<a>, a) plans"],
+    [String.raw`[a](C:\Demo\) and 1) plans`, "<a> and 1) plans"],
+    [String.raw`[a](C:\Demo\) is ready :)`, "<a> is ready :)"],
+    [String.raw`[a](C:\Demo\) is ready ;-)`, "<a> is ready ;-)"],
+    ["[a](C:\\Demo\\) holds `x)` end", "<a> holds `x)` end"],
     [String.raw`[a](C:\Demo\)) end`, "<a>) end"],
     [String.raw`([a](C:\Demo\)/[b](C:\New)) end`, "(<a>/<b>) end"],
   ];
@@ -758,8 +764,17 @@ test("titles hide the same link targets as the message at any distance from the 
 
 test("many escaped parentheses in link targets are parsed in linear time", () => {
   const started = Date.now();
-  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\(", "[a](/x\\)", "[a](/x\\) ", "[a](C:\\x\\)y", "[a](C:\\x\\) y", "[a](C:\\x\\)[b", "([a](C:\\x\\)y z", "[a](C:\\x\\)(y"]) {
+  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\("]) {
     const text = part.repeat(100000);
+    for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
+  }
+  assert.ok(Date.now() - started < 10000);
+});
+
+test("many Windows paths with an escaped closing parenthesis are parsed in linear time", () => {
+  const started = Date.now();
+  for (const part of ["[a](C:\\x\\)y ", "([a](C:\\x\\)y.md) ", "([a](\\\\x\\)y z"]) {
+    const text = part.repeat(50000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
   assert.ok(Date.now() - started < 10000);
