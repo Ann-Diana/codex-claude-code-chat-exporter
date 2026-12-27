@@ -283,6 +283,37 @@ test("document model ends a link target at its matching parenthesis", () => {
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
+test("document model tells an escaped parenthesis in a Windows path from the last folder separator", () => {
+  // Shows links as "<label>", so that visible parts of a path stand out.
+  const shown = (text) => parseDocumentBlocks(text)[0].inlines.map((inline) => inline.kind === "link" ? `<${inline.label}>` : inline.text).join("");
+  const cases = [
+    // The path goes on after "\)".
+    [String.raw`[a](C:\Demo\a\)(Draft)\plan.docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\)[old]\plan.docx) end`, "<a> end"],
+    [String.raw`(see [a](C:\Demo\a\)(Draft 2)\plan.docx)) end`, "(see <a>) end"],
+    [String.raw`(see [a](C:\Demo\a\)\b\Plan [final](1).docx)) end`, "(see <a>) end"],
+    [String.raw`(see [a](C:\Demo\a\)-b.docx)) end`, "(see <a>) end"],
+    [String.raw`[a](C:\Demo\a\)-new version.docx) end`, "<a> end"],
+    [String.raw`[a](C:\Demo\a\) new version\plan.docx) end`, "<a> end"],
+    [String.raw`(see [a](C:\Demo\a\) new version.docx)) end`, "(see <a>) end"],
+    [String.raw`[a](C:\Demo\a\)-b) end`, "<a> end"],
+    // The path ends at "\)" and visible text follows.
+    [String.raw`(see [a](C:\Demo\)-content before the move) end`, "(see <a>-content before the move) end"],
+    [String.raw`(see [a](C:\Demo\)s content) end`, "(see <a>s content) end"],
+    [String.raw`((see [a](C:\Demo\)-content)) end`, "((see <a>-content)) end"],
+    [String.raw`(see [a](C:\Demo\)/import and/or export) end`, "(see <a>/import and/or export) end"],
+    [String.raw`(see [a](C:\Demo\), then C:\New\plan.docx) end`, "(see <a>, then C:\\New\\plan.docx) end"],
+    [String.raw`(moved [a](C:\Demo\)→C:\New\plan.docx) end`, "(moved <a>→C:\\New\\plan.docx) end"],
+    [String.raw`(see "[a](C:\Demo\)"/"plan.docx") end`, "(see \"<a>\"/\"plan.docx\") end"],
+    [String.raw`(see [a](C:\Demo\)-version 2.5) end`, "(see <a>-version 2.5) end"],
+    [String.raw`[a](C:\Demo\)-content: a) plans, b) notes`, "<a>-content: a) plans, b) notes"],
+    [String.raw`[a](C:\Demo\), a) plans`, "<a>, a) plans"],
+    [String.raw`[a](C:\Demo\)) end`, "<a>) end"],
+    [String.raw`([a](C:\Demo\)/[b](C:\New)) end`, "(<a>/<b>) end"],
+  ];
+  for (const [text, expected] of cases) assert.equal(shown(text), expected, text);
+});
+
 test("document model keeps an unclosed link target from swallowing later links", () => {
   const inlinesOf = text => createDocumentMessage({
     sessionId: "11111111-1111-7111-8111-111111111111",
@@ -727,7 +758,7 @@ test("titles hide the same link targets as the message at any distance from the 
 
 test("many escaped parentheses in link targets are parsed in linear time", () => {
   const started = Date.now();
-  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\(", "[a](/x\\)", "[a](/x\\) ", "[a](C:\\x\\)y", "[a](C:\\x\\) y"]) {
+  for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\(", "[a](/x\\)", "[a](/x\\) ", "[a](C:\\x\\)y", "[a](C:\\x\\) y", "[a](C:\\x\\)[b", "([a](C:\\x\\)y z", "[a](C:\\x\\)(y"]) {
     const text = part.repeat(100000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
