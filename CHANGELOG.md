@@ -2,11 +2,11 @@
 
 All notable changes to this project are documented here.
 
-The latest published release is `v0.4.0`, dated 2026-09-23.
+The latest published release of the command line is `0.5.0`, dated 2026-12-27. It is available on [npm](https://www.npmjs.com/package/codex-claude-code-chat-exporter).
 
 The VS Code extension has its own version numbers. Its changes since `v0.4.0` follow the notes for the command line. Changes to the export itself also apply to the command line.
 
-## 0.5.0
+## 0.5.0 – 2026-12-27
 
 - Run the command line without cloning the repository: `npx codex-claude-code-chat-exporter codex` for Codex and `npx codex-claude-code-chat-exporter claude` for Claude Code, followed by the usual options. Node.js 22 or later is required. The package contains only the command line, its fonts and the tested versions of all libraries, so later library updates arrive only with a new release. `THIRD_PARTY_LICENSES.txt` lists the licenses of the bundled libraries and fonts.
 - Export local Claude Code sessions from the command line, by project, single session or all at once.

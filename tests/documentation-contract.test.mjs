@@ -357,11 +357,9 @@ test("README profile matrix agrees with committed profile goldens", async () => 
 test("CHANGELOG published release statement matches its first release heading without Git history", async () => {
   const changelog = normalizeTextLineEndings(await fs.readFile(path.join(repositoryRoot, "CHANGELOG.md"), "utf8"));
   const lines = changelog.split("\n");
-  const extensionIndex = lines.indexOf("## VS Code extension since v0.4.0");
-  assert.ok(extensionIndex >= 0, "VS Code extension heading is missing");
-
-  const releaseHeading = lines.slice(extensionIndex + 1).find((line) => line.startsWith("## "));
-  assert.ok(releaseHeading, "published release heading is missing");
+  const releaseIndex = lines.findIndex((line) => line.startsWith("## "));
+  assert.ok(releaseIndex >= 0, "published release heading is missing");
+  const releaseHeading = lines[releaseIndex];
   const headingText = releaseHeading.slice("## ".length);
   const separator = " – ";
   const separatorIndex = headingText.indexOf(separator);
@@ -369,15 +367,10 @@ test("CHANGELOG published release statement matches its first release heading wi
 
   const version = headingText.slice(0, separatorIndex);
   const date = headingText.slice(separatorIndex + separator.length);
-  const introduction = lines.slice(0, extensionIndex).join("\n");
+  const introduction = lines.slice(0, releaseIndex).join("\n");
   assert.ok(
-    introduction.includes(`The latest published release is \`v${version}\`, dated ${date}.`),
+    introduction.includes(`The latest published release of the command line is \`${version}\`, dated ${date}.`),
     "published release statement must match the first release heading",
-  );
-  assert.equal(
-    introduction.includes(`no \`v${version}\` tag exists`),
-    false,
-    "introduction must not deny the published release tag",
   );
 });
 
@@ -431,7 +424,7 @@ test("public documentation keeps scope, format, privacy and version contracts co
   const changelog = await fs.readFile(path.join(repositoryRoot, "CHANGELOG.md"), "utf8");
   const releasePreparation = changelog.slice(0, changelog.indexOf("## 0.2.0"));
   assert.ok(releasePreparation.indexOf("## VS Code extension since v0.4.0") < releasePreparation.indexOf("## 0.3.1 – 2026-09-06"));
-  assert.ok(releasePreparation.includes("The latest published release is `v0.4.0`, dated 2026-09-23."));
+  assert.ok(releasePreparation.includes("The latest published release of the command line is `0.5.0`, dated 2026-12-27."));
 
   // The changelogs describe finished versions. A date marks a version that was published on its own.
   const publicationDates = { "0.2.38": "2026-12-08", "0.2.32": "2026-12-04", "0.2.31": "2026-12-04" };
@@ -533,7 +526,7 @@ test("VSIX README uses the five approved badges and syntactic HTTPS links", asyn
     if (!target.startsWith("https://") && !target.startsWith("http://")) continue;
     assert.equal(
       isAllowedAbsoluteHttpsUrl(target, "github.com") || isAllowedAbsoluteHttpsUrl(target, "img.shields.io")
-        || isAllowedAbsoluteHttpsUrl(target, "marketplace.visualstudio.com"),
+        || isAllowedAbsoluteHttpsUrl(target, "marketplace.visualstudio.com") || isAllowedAbsoluteHttpsUrl(target, "open-vsx.org"),
       true,
       `VSIX README absolute URL is not allowed: ${target}`,
     );

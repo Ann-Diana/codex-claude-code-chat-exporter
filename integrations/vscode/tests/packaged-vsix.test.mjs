@@ -133,7 +133,7 @@ function assertPackagedReadmeTargets(readme) {
     if (!target || target.startsWith("#")) continue;
     assert.equal(
       isAllowedAbsoluteHttpsUrl(target, "github.com") || isAllowedAbsoluteHttpsUrl(target, "img.shields.io")
-        || isAllowedAbsoluteHttpsUrl(target, "marketplace.visualstudio.com"),
+        || isAllowedAbsoluteHttpsUrl(target, "marketplace.visualstudio.com") || isAllowedAbsoluteHttpsUrl(target, "open-vsx.org"),
       true,
       `packaged README target is not a permitted absolute HTTPS URL: ${target}`,
     );
@@ -763,20 +763,20 @@ test("R-01 the rewritten README is gated again before the archive writer can run
   } finally { Marked.prototype.parser = original; await fs.rm(temp, { recursive: true, force: true }); }
 });
 
-test("R-01 all 27 real README targets are parsed and exactly 13 content targets are pinned", async () => {
+test("R-01 all 28 real README targets are parsed and exactly 13 content targets are pinned", async () => {
   const source = await fs.readFile(path.join(extensionRoot, "README.md"), "utf8");
   const result = transformPackagedReadme(source, EXPECTED_SOURCE_REF);
   const sourceTargets = [...markdownLinkTargets(source), ...htmlImageSources(source)];
   const resultTargets = [...markdownLinkTargets(result), ...htmlImageSources(result)];
-  assert.equal(sourceTargets.length, 27); assert.equal(resultTargets.length, 27);
+  assert.equal(sourceTargets.length, 28); assert.equal(resultTargets.length, 28);
   assert.equal(resultTargets.filter((target) => target === AWESOME_CODEX_CLI_URL).length, 2);
   assertAllPinnedReadmeLinks(result);
   assert.equal(resultTargets.filter((target, index) => target !== sourceTargets[index]).length, 13);
   assert.equal(result, expectedPackagedReadme(source));
   const before = verifyReadmeRendererAgreement(source), after = verifyReadmeRendererAgreement(result);
-  assert.equal(before.mdast.length, 27); assert.equal(before.marked.length, 27);
+  assert.equal(before.mdast.length, 28); assert.equal(before.marked.length, 28);
   for (const parser of ["mdast", "marked"]) {
-    assert.equal(after[parser].length, 27);
+    assert.equal(after[parser].length, 28);
     const changed = after[parser].filter((target, index) => target.url !== before[parser][index].url);
     assert.equal(changed.length, 13);
     for (const target of changed) {

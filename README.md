@@ -2,7 +2,7 @@
 
 Export your local Codex and Claude Code conversations to Markdown, HTML, editable Word documents and searchable PDFs.
 
-**[Install from Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode)** · Free and open source · No separate Node.js installation for the extension
+**[Install from Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode)** · [Open VSX](https://open-vsx.org/extension/ann-diana/codex-project-chat-exporter-vscode) · [npm](https://www.npmjs.com/package/codex-claude-code-chat-exporter) · Free and open source · No separate Node.js installation for the extension
 
 Keep a readable record of a project's decisions, review an earlier session or prepare a handoff. Choose the current workspace, a previous project, single chats or all local sessions. Exports run locally, with no telemetry or cloud conversion.
 
@@ -38,7 +38,7 @@ Markdown, HTML, DOCX and PDF follow the same selected session content in the sam
 
 Choose a source with local Codex or Claude Code session data. The Windows launcher reads Codex sessions.
 
-- **VS Code extension:** VS Code Desktop 1.101+ and the Marketplace extension or a packaged VSIX. No separate Node.js installation is required.
+- **VS Code extension:** VS Code Desktop 1.101+ and the extension from the Marketplace or Open VSX, or a packaged VSIX. No separate Node.js installation is required.
 - **Windows launcher:** a prepared project checkout with package dependencies installed. At runtime, the launcher uses Node.js 22+ from `PATH` or the known Codex Desktop runtime.
 - **npx:** Node.js 22+. npm downloads the exporter on first use.
 - **Direct CLI:** Node.js 22+ and installed package dependencies.
@@ -60,7 +60,7 @@ Full-size originals: [HTML index](docs/screenshots/export-html-images.png) · [E
 | Entry point | Best for | Start |
 | --- | --- | --- |
 | Windows launcher | Interactive Codex export outside VS Code | Double-click or run `export-codex-project-chats.cmd` |
-| Visual Studio Code extension | Guided export inside VS Code | Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode) or from a VSIX, then run `Chat Exporter: Export…` |
+| Visual Studio Code extension | Guided export inside VS Code | Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode), from [Open VSX](https://open-vsx.org/extension/ann-diana/codex-project-chat-exporter-vscode) or from a VSIX, then run `Chat Exporter: Export…` |
 | Command line with npx | Codex or Claude Code export without cloning this repository | Run `npx codex-claude-code-chat-exporter` |
 | Direct Node.js CLI | Cross-platform use and automation from a checkout | Run `node .\bin\export-codex-project-chats.mjs` with explicit options |
 
@@ -112,7 +112,7 @@ Its menu exports all detected sessions or one project, lists projects and sessio
 
 ## Visual Studio Code quick start
 
-Install `ann-diana.codex-project-chat-exporter-vscode` in VS Code Desktop from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode). A manual VSIX installation remains available as described in the [extension README](integrations/vscode/README.md). Then run **Chat Exporter: Export…**.
+Install `ann-diana.codex-project-chat-exporter-vscode` in VS Code Desktop from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode). The same extension is on [Open VSX](https://open-vsx.org/extension/ann-diana/codex-project-chat-exporter-vscode) for editors that use this registry, but it has only been tested in VS Code Desktop. A manual VSIX installation remains available as described in the [extension README](integrations/vscode/README.md). Then run **Chat Exporter: Export…**.
 
 VS Code must trust the local workspace before the extension can run; the packaged extension does not support untrusted workspaces.
 
