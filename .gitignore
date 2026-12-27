@@ -19,6 +19,10 @@ Thumbs.db
 *.tar
 *.tar.gz
 
+# Local npm package candidates. The license overview is written while packing.
+*.tgz
+/THIRD_PARTY_LICENSES.txt
+
 # Local VS Code extension package candidates.
 *.vsix
 /integrations/vscode/dist/

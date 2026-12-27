@@ -7,8 +7,11 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { verifyInstalledDependencies } from "../scripts/third-party-licenses.mjs";
+
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package.json"), "utf8"));
+const packageLock = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package-lock.json"), "utf8"));
 const command = "codex-claude-code-chat-exporter";
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, "Run this suite with: npm run test:npm");
@@ -16,6 +19,7 @@ assert.ok(npmCli, "Run this suite with: npm run test:npm");
 const OWN_FILES = [
   "LICENSE",
   "README.md",
+  "THIRD_PARTY_LICENSES.txt",
   "bin/codex-claude-code-chat-exporter.mjs",
   "bin/export-claude-code-chats.mjs",
   "bin/export-codex-project-chats.mjs",
@@ -99,7 +103,7 @@ before(async () => {
   await fs.mkdir(consumer);
   await fs.writeFile(path.join(consumer, "package.json"), '{ "name": "consumer", "version": "1.0.0", "private": true }\n');
 
-  const packed = await npm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], repositoryRoot);
+  const packed = await npm(["pack", "--json", "--pack-destination", temp], repositoryRoot);
   assert.equal(packed.code, 0, packed.stderr);
   // npm 12 reports an object keyed by package name, older versions an array.
   const [report] = Object.values(JSON.parse(packed.stdout));
@@ -124,8 +128,7 @@ test("the package contains only the command line, its fonts and the package docu
 
 test("the package brings exactly the runtime dependencies of the lockfile", async () => {
   assert.deepEqual([...packageJson.bundleDependencies].sort(), Object.keys(packageJson.dependencies).sort());
-  const lock = JSON.parse(await fs.readFile(path.join(repositoryRoot, "package-lock.json"), "utf8"));
-  const locked = Object.entries(lock.packages).filter(([name, entry]) => name && !entry.dev).map(([name, entry]) => [name, entry.version]);
+  const locked = Object.entries(packageLock.packages).filter(([name, entry]) => name && !entry.dev).map(([name, entry]) => [name, entry.version]);
   // A package folder follows directly after node_modules, with or without a scope.
   const manifests = packedFiles.filter((file) => /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/@][^/]*\/package\.json$/.test(file));
   const installed = await Promise.all(manifests.map(async (file) => {
@@ -133,6 +136,61 @@ test("the package brings exactly the runtime dependencies of the lockfile", asyn
     return [path.posix.dirname(file), manifest.version];
   }));
   assert.deepEqual(Object.fromEntries(installed.sort()), Object.fromEntries(locked.sort()));
+});
+
+test("the package brings a complete license notice for every runtime dependency", async () => {
+  const licenses = await fs.readFile(path.join(consumer, "node_modules", command, "THIRD_PARTY_LICENSES.txt"), "utf8");
+  const sections = new Map(licenses.split("\n----\n").map((section) => [/^Package: (.+)$/m.exec(section)?.[1], section]));
+  for (const [name, entry] of Object.entries(packageLock.packages)) {
+    if (!name || entry.dev) continue;
+    const id = `${name.slice(name.lastIndexOf("node_modules/") + "node_modules/".length)}@${entry.version}`;
+    assert.match(sections.get(id) ?? "", /Permission is hereby granted|Permission to use, copy|Apache License|Redistribution and use|Blue Oak Model License/, id);
+  }
+  assert.ok(sections.get("fontkit@2.0.4").includes("Copyright (c) 2014-present Devon Govett"));
+  const brotli = sections.get("brotli@1.3.3");
+  for (const text of ["Copyright 2013 Google Inc. All Rights Reserved.", "Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.", "END OF TERMS AND CONDITIONS"]) assert.ok(brotli.includes(text), text);
+  const decoder = path.join(repositoryRoot, "node_modules", "brotli", "dec");
+  for (const file of await fs.readdir(decoder)) {
+    const hasNotice = (await fs.readFile(path.join(decoder, file), "utf8")).includes("Copyright 2013 Google Inc.");
+    assert.equal(brotli.includes(`\ndec/${file}\n`), hasNotice, file);
+  }
+  for (const font of ["Noto Sans 2.015", "Noto Sans Symbols 2 2.008", "Noto Emoji 3.002"]) assert.ok(licenses.includes(font), font);
+});
+
+test("packing stops when the runtime dependencies are not installed", async () => {
+  const checkout = path.join(temp, "checkout without dependencies");
+  await fs.mkdir(checkout);
+  for (const name of ["package.json", "package-lock.json", "README.md", "LICENSE", "bin", "lib", "fonts", "scripts"]) {
+    await fs.cp(path.join(repositoryRoot, name), path.join(checkout, name), { recursive: true });
+  }
+  const refused = await npm(["pack"], checkout);
+  assert.notEqual(refused.code, 0);
+  assert.ok(refused.stderr.includes('Run "npm ci" first.'), refused.stderr);
+  assert.deepEqual((await fs.readdir(checkout)).filter((name) => name.endsWith(".tgz")), []);
+});
+
+test("packing accepts only the dependency versions and copies of the lockfile", async () => {
+  const root = path.join(temp, "dependency fixture");
+  const install = async (folder, name, version) => {
+    await fs.mkdir(path.join(root, folder), { recursive: true });
+    await fs.writeFile(path.join(root, folder, "package.json"), JSON.stringify({ name, version }));
+  };
+  const locked = { version: "1.0.0", integrity: "sha512-fixture", resolved: "https://registry.npmjs.org/fixture" };
+  const manifest = { dependencies: { outer: "1.0.0" } };
+  const lock = { lockfileVersion: 3, packages: { "": manifest, "node_modules/outer": locked, "node_modules/inner": locked } };
+  const verify = () => verifyInstalledDependencies(root, manifest, lock);
+
+  await install("node_modules/outer", "outer", "1.0.0");
+  await assert.rejects(verify, /not installed: node_modules\/inner/);
+  await install("node_modules/inner", "inner", "1.0.1");
+  await assert.rejects(verify, /differs from package-lock\.json: node_modules\/inner/);
+  await install("node_modules/inner", "inner", "1.0.0");
+  await verify();
+  for (const name of ["inner", "@scope/inner"]) {
+    await install(`node_modules/outer/node_modules/${name}`, name, "2.0.0");
+    await assert.rejects(verify, new RegExp(`not in package-lock\\.json: node_modules/outer/node_modules/${name}`));
+    await fs.rm(path.join(root, "node_modules", "outer", "node_modules"), { recursive: true });
+  }
 });
 
 test("the installed command shows its version and help and rejects an unknown source", async () => {

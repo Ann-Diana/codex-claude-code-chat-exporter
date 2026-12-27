@@ -21,6 +21,7 @@ import { Marked } from "marked";
 
 import { checkInstalledCommands } from "./helpers/installed-commands.mjs";
 import { buildVsix, resolveCheckedOutCommit, transformPackagedReadme, validateSourceCommit, verifyReadmeRendererAgreement } from "../scripts/build-vsix.mjs";
+import { renderThirdPartyLicenses } from "../../../scripts/third-party-licenses.mjs";
 
 const require = createRequire(import.meta.url);
 const { xml2js } = xmlJs;
@@ -1115,6 +1116,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.deepEqual(Object.keys(integrity.files).sort(), actualRuntimeFiles);
     for (const relative of actualRuntimeFiles) assert.equal(sha256(await zip.file(`${vendorPrefix}${relative}`).async("nodebuffer")), integrity.files[relative], relative);
     const licenses = await zip.file(`${vendorPrefix}THIRD_PARTY_LICENSES.txt`).async("string");
+    assert.equal(licenses, await renderThirdPartyLicenses(path.resolve("."), lock), "npm package and VSIX share one license overview");
     for (const name of Object.keys(rootPackage.dependencies)) assert.ok(licenses.includes(`Package: ${name}@`), name);
     assert.ok(licenses.includes("Noto Sans 2.015") && licenses.includes("Noto Sans Symbols 2 2.008") && licenses.includes("SIL OPEN FONT LICENSE Version 1.1"));
     assert.ok(licenses.includes("Source: fonts/OFL-SYMBOLS.txt") && licenses.includes("Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)"));
@@ -1302,7 +1304,7 @@ test("regular builder fails before archive creation when the locked production t
     await fs.writeFile(path.join(repoRoot, "bin", "export-codex-project-chats.mjs"), "export function exportArchive() {}\n");
     initializeGitFixture(repoRoot);
     let archiveCalls = 0;
-    await assert.rejects(() => buildVsix({ repoRoot, distDir: path.join(temp, "dist"), archiveWriter: async () => { archiveCalls += 1; } }), (error) => error?.code === "ENOENT");
+    await assert.rejects(() => buildVsix({ repoRoot, distDir: path.join(temp, "dist"), archiveWriter: async () => { archiveCalls += 1; } }), /not installed: node_modules\/missing-dependency/);
     assert.equal(archiveCalls, 0);
     assert.deepEqual(await fs.readdir(path.join(temp, "dist")), []);
   } finally {
