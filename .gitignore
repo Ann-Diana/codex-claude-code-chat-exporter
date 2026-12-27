@@ -21,6 +21,7 @@ Thumbs.db
 
 # Local npm package candidates. The license overview is written while packing.
 *.tgz
+/dist/
 /THIRD_PARTY_LICENSES.txt
 
 # Local VS Code extension package candidates.

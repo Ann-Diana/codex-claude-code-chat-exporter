@@ -1,12 +1,19 @@
 // Shared by the npm package and the VSIX: checks the installed runtime dependencies
 // against package-lock.json and renders one license overview for both.
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Complete notices for exact versions whose npm package lacks them. A new version needs a new review.
+// Reviewed notices for exact versions whose npm package lacks them, with the SHA-256 of their text
+// with LF line endings. A new version or a changed text needs a new review.
+const DOCUMENTED_NOTICES = new Map([
+  ["brotli@1.3.3", "657e4a0991f97cbd3debe89a0b1d648c69d07cd46d5e62fdbd000bb91f96beaf"],
+  ["dfa@1.2.0", "6b79cd64bf491daa3d22891d8aa55add2d4938db29a423d4c4d58b5c89ea2586"],
+  ["fontkit@2.0.4", "1a9a1230fcac0334f5f6e69e560e9668d2e1526b1d62ca9b19d5afa67f213d05"],
+]);
 const NOTICE_DIRECTORY = fileURLToPath(new URL("./third-party-notices/", import.meta.url));
-const MIT_GRANT = "Permission is hereby granted, free of charge";
+const MIT_TEXT = /Permission is hereby granted, free of charge,.+THE SOFTWARE IS PROVIDED "AS IS".+OTHER DEALINGS IN THE SOFTWARE\./i;
 const FONTS = [
   ["Bundled font assets", "Noto Sans 2.015 and Noto Sans Mono 2.014", "OFL.txt"],
   ["Bundled symbol font assets", "Noto Sans Symbols 2.003 and Noto Sans Symbols 2 2.008", "OFL-SYMBOLS.txt"],
@@ -81,6 +88,11 @@ export async function readInstalledPackage(repoRoot, lockPath, lockEntry) {
 // npm bundles whatever is installed, so a missing, different or additional copy must stop the package.
 export async function verifyInstalledDependencies(repoRoot, packageJson, packageLock) {
   validateProductionLock(packageJson, packageLock);
+  const dependencies = JSON.stringify(Object.keys(packageJson.dependencies || {}).sort(compareOrdinal));
+  for (const [file, manifest] of [["package.json", packageJson], ["package-lock.json", packageLock.packages[""]]]) {
+    const bundled = Array.isArray(manifest.bundleDependencies) ? [...manifest.bundleDependencies].sort(compareOrdinal) : [];
+    if (JSON.stringify(bundled) !== dependencies) throw new Error(`bundleDependencies in ${file} must list every runtime dependency exactly once`);
+  }
   for (const [lockPath, lockEntry] of productionPackages(packageLock)) {
     await readInstalledPackage(repoRoot, lockPath, lockEntry);
     for (const nested of await nestedPackages(repoRoot, lockPath)) {
@@ -134,16 +146,18 @@ async function licenseNotices(repoRoot, lockPath, { name, version }) {
   const licenseFiles = files.filter((file) => /^(?:license|copying|notice)/i.test(file));
   if (licenseFiles.length) return Promise.all(licenseFiles.map(read));
 
-  const noticeFile = `${name.replaceAll("/", "__")}-${version}.txt`;
-  const documented = await fs.readFile(path.join(NOTICE_DIRECTORY, noticeFile), "utf8").catch((error) => {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  });
-  if (documented !== null) return [{ source: `documented notice for ${name}@${version}`, text: documented }];
+  const id = `${name}@${version}`;
+  if (DOCUMENTED_NOTICES.has(id)) {
+    const text = (await fs.readFile(path.join(NOTICE_DIRECTORY, `${name}-${version}.txt`), "utf8")).replaceAll("\r\n", "\n");
+    if (createHash("sha256").update(text).digest("hex") !== DOCUMENTED_NOTICES.get(id)) {
+      throw new Error(`The documented notice for ${id} differs from its reviewed text.`);
+    }
+    return [{ source: `documented notice for ${id}`, text }];
+  }
 
   // Some packages carry the complete license text only in their README.
   const readme = files.find((file) => /^readme/i.test(file));
   const notice = readme && await read(readme);
-  if (notice?.text.replace(/\s+/g, " ").includes(MIT_GRANT)) return [notice];
-  throw new Error(`${name}@${version} contains no complete license text. Document it in scripts/third-party-notices/${noticeFile}.`);
+  if (notice && MIT_TEXT.test(notice.text.replace(/\s+/g, " "))) return [notice];
+  throw new Error(`${id} contains no complete license text. Add a reviewed notice to scripts/third-party-notices.`);
 }

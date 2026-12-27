@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { verifyInstalledDependencies } from "../scripts/third-party-licenses.mjs";
 
@@ -103,14 +103,16 @@ before(async () => {
   await fs.mkdir(consumer);
   await fs.writeFile(path.join(consumer, "package.json"), '{ "name": "consumer", "version": "1.0.0", "private": true }\n');
 
-  const packed = await npm(["pack", "--json", "--pack-destination", temp], repositoryRoot);
+  // The release build passes the archive that will be published. Otherwise the current checkout is packed.
+  const archive = process.env.NPM_PACKAGE_ARCHIVE;
+  const packed = await npm(["pack", "--json", "--pack-destination", temp, ...(archive ? [archive] : [])], repositoryRoot);
   assert.equal(packed.code, 0, packed.stderr);
   // npm 12 reports an object keyed by package name, older versions an array.
   const [report] = Object.values(JSON.parse(packed.stdout));
   packedFiles = report.files.map((file) => file.path);
 
   // Offline and with an empty cache, the installation succeeds only if the package brings every dependency.
-  const installed = await npm(["install", "--offline", "--cache", path.join(temp, "empty cache"), "--ignore-scripts", "--no-audit", "--no-fund", path.join(temp, report.filename)], consumer);
+  const installed = await npm(["install", "--offline", "--cache", path.join(temp, "empty cache"), "--ignore-scripts", "--no-audit", "--no-fund", archive || path.join(temp, report.filename)], consumer);
   assert.equal(installed.code, 0, installed.stderr);
 });
 
@@ -146,7 +148,7 @@ test("the package brings a complete license notice for every runtime dependency"
     const id = `${name.slice(name.lastIndexOf("node_modules/") + "node_modules/".length)}@${entry.version}`;
     assert.match(sections.get(id) ?? "", /Permission is hereby granted|Permission to use, copy|Apache License|Redistribution and use|Blue Oak Model License/, id);
   }
-  assert.ok(sections.get("fontkit@2.0.4").includes("Copyright (c) 2014-present Devon Govett"));
+  for (const text of ["Copyright (c) 2014-present Devon Govett", "Copyright (c) 2012 Niklas von Hertzen", "Copyright © 2007,2008,2009,2010  Red Hat, Inc."]) assert.ok(sections.get("fontkit@2.0.4").includes(text), text);
   const brotli = sections.get("brotli@1.3.3");
   for (const text of ["Copyright 2013 Google Inc. All Rights Reserved.", "Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.", "END OF TERMS AND CONDITIONS"]) assert.ok(brotli.includes(text), text);
   const decoder = path.join(repositoryRoot, "node_modules", "brotli", "dec");
@@ -176,7 +178,7 @@ test("packing accepts only the dependency versions and copies of the lockfile", 
     await fs.writeFile(path.join(root, folder, "package.json"), JSON.stringify({ name, version }));
   };
   const locked = { version: "1.0.0", integrity: "sha512-fixture", resolved: "https://registry.npmjs.org/fixture" };
-  const manifest = { dependencies: { outer: "1.0.0" } };
+  const manifest = { dependencies: { outer: "1.0.0" }, bundleDependencies: ["outer"] };
   const lock = { lockfileVersion: 3, packages: { "": manifest, "node_modules/outer": locked, "node_modules/inner": locked } };
   const verify = () => verifyInstalledDependencies(root, manifest, lock);
 
@@ -186,11 +188,36 @@ test("packing accepts only the dependency versions and copies of the lockfile", 
   await assert.rejects(verify, /differs from package-lock\.json: node_modules\/inner/);
   await install("node_modules/inner", "inner", "1.0.0");
   await verify();
+  await assert.rejects(verifyInstalledDependencies(root, { ...manifest, bundleDependencies: [] }, lock), /bundleDependencies in package\.json/);
+  const unbundledLock = { ...lock, packages: { ...lock.packages, "": { dependencies: manifest.dependencies } } };
+  await assert.rejects(verifyInstalledDependencies(root, manifest, unbundledLock), /bundleDependencies in package-lock\.json/);
   for (const name of ["inner", "@scope/inner"]) {
     await install(`node_modules/outer/node_modules/${name}`, name, "2.0.0");
     await assert.rejects(verify, new RegExp(`not in package-lock\\.json: node_modules/outer/node_modules/${name}`));
     await fs.rm(path.join(root, "node_modules", "outer", "node_modules"), { recursive: true });
   }
+});
+
+test("a shortened or empty documented notice stops the package", async () => {
+  const scripts = path.join(temp, "changed notices");
+  await fs.cp(path.join(repositoryRoot, "scripts"), scripts, { recursive: true });
+  const { renderThirdPartyLicenses } = await import(pathToFileURL(path.join(scripts, "third-party-licenses.mjs")).href);
+  await renderThirdPartyLicenses(repositoryRoot, packageLock);
+  for (const id of ["brotli@1.3.3", "dfa@1.2.0", "fontkit@2.0.4"]) {
+    const file = path.join(scripts, "third-party-notices", `${id.replace("@", "-")}.txt`);
+    const complete = await fs.readFile(file, "utf8");
+    for (const changed of ["", complete.slice(0, complete.indexOf("Permission is hereby granted") + 80)]) {
+      await fs.writeFile(file, changed);
+      await assert.rejects(renderThirdPartyLicenses(repositoryRoot, packageLock), (error) => error.message.includes(`notice for ${id} differs`));
+    }
+    await fs.writeFile(file, complete);
+  }
+});
+
+test("publishing the folder instead of the tested archive is refused", async () => {
+  const refused = await npm(["run", "prepublishOnly"], repositoryRoot);
+  assert.notEqual(refused.code, 0);
+  assert.ok(refused.stderr.includes("npm run package:npm"), refused.stderr);
 });
 
 test("the installed command shows its version and help and rejects an unknown source", async () => {

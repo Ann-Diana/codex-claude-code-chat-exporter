@@ -35,6 +35,8 @@
     "test:docs": "node ./tests/documentation-contract.test.mjs",
     "test:vscode": "node ./integrations/vscode/tests/extension-adapter.test.mjs && node ./integrations/vscode/tests/packaged-vsix.test.mjs",
     "prepack": "node ./scripts/npm-prepack.mjs",
+    "prepublishOnly": "node -e \"console.error('Publish the tested archive instead of this folder. Build it with: npm run package:npm'); process.exit(1)\"",
+    "package:npm": "node ./scripts/package-npm.mjs",
     "package:vscode": "node ./integrations/vscode/scripts/build-vsix.mjs"
   },
   "engines": {
