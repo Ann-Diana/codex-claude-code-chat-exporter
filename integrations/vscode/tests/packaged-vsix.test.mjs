@@ -21,6 +21,7 @@ import { Marked } from "marked";
 
 import { checkInstalledCommands } from "./helpers/installed-commands.mjs";
 import { buildVsix, resolveCheckedOutCommit, transformPackagedReadme, validateSourceCommit, verifyReadmeRendererAgreement } from "../scripts/build-vsix.mjs";
+import { renderThirdPartyLicenses } from "../../../scripts/third-party-licenses.mjs";
 
 const require = createRequire(import.meta.url);
 const { xml2js } = xmlJs;
@@ -1055,7 +1056,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.equal(extensionPackage.publisher, "ann-diana");
     assert.equal(extensionPackage.pricing, "Free");
     assert.ok(extensionPackage.description.includes("DOCX") && extensionPackage.description.includes("PDF"));
-    assert.equal(rootPackage.version, "0.4.0");
+    assert.equal(rootPackage.version, "0.5.0");
     const publicImages = new Map([
       ["codex-project-chat-exporter-hero.png", "61fb3a031cef1976be118648c97e6519b5cf54b1c8fdc9e38d507a467f96ad51"],
       ["00-export-results.png", "be081fd7d76505648aa878e95f150aa4def9291d4d9d035e76eee959861df70b"],
@@ -1091,8 +1092,12 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.deepEqual(rootPackage.devDependencies, { marked: "18.0.14", "mdast-util-from-markdown": "2.0.3" });
     assert.deepEqual(lock.packages[""].devDependencies, rootPackage.devDependencies);
     const productionPackage = structuredClone(rootPackage), productionLock = structuredClone(lock);
-    delete productionPackage.devDependencies;
-    delete productionLock.packages[""].devDependencies;
+    // The npm entry command is not part of the VSIX, so its metadata must not name it.
+    assert.ok(rootPackage.bin && lock.packages[""].bin && rootPackage.files);
+    for (const field of ["devDependencies", "bin", "files"]) {
+      delete productionPackage[field];
+      delete productionLock.packages[""][field];
+    }
     const developmentPaths = Object.entries(lock.packages).filter(([, entry]) => entry.dev === true).map(([name]) => name);
     assert.ok(developmentPaths.includes("node_modules/mdast-util-from-markdown"));
     assert.ok(developmentPaths.includes("node_modules/marked"));
@@ -1111,6 +1116,7 @@ test("regular VSIX builds are byte-identical and their packaged runtime exports 
     assert.deepEqual(Object.keys(integrity.files).sort(), actualRuntimeFiles);
     for (const relative of actualRuntimeFiles) assert.equal(sha256(await zip.file(`${vendorPrefix}${relative}`).async("nodebuffer")), integrity.files[relative], relative);
     const licenses = await zip.file(`${vendorPrefix}THIRD_PARTY_LICENSES.txt`).async("string");
+    assert.equal(licenses, await renderThirdPartyLicenses(path.resolve("."), lock), "npm package and VSIX share one license overview");
     for (const name of Object.keys(rootPackage.dependencies)) assert.ok(licenses.includes(`Package: ${name}@`), name);
     assert.ok(licenses.includes("Noto Sans 2.015") && licenses.includes("Noto Sans Symbols 2 2.008") && licenses.includes("SIL OPEN FONT LICENSE Version 1.1"));
     assert.ok(licenses.includes("Source: fonts/OFL-SYMBOLS.txt") && licenses.includes("Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)"));
@@ -1298,7 +1304,7 @@ test("regular builder fails before archive creation when the locked production t
     await fs.writeFile(path.join(repoRoot, "bin", "export-codex-project-chats.mjs"), "export function exportArchive() {}\n");
     initializeGitFixture(repoRoot);
     let archiveCalls = 0;
-    await assert.rejects(() => buildVsix({ repoRoot, distDir: path.join(temp, "dist"), archiveWriter: async () => { archiveCalls += 1; } }), (error) => error?.code === "ENOENT");
+    await assert.rejects(() => buildVsix({ repoRoot, distDir: path.join(temp, "dist"), archiveWriter: async () => { archiveCalls += 1; } }), /not installed: node_modules\/missing-dependency/);
     assert.equal(archiveCalls, 0);
     assert.deepEqual(await fs.readdir(path.join(temp, "dist")), []);
   } finally {

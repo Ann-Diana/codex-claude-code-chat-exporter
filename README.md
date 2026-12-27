@@ -40,6 +40,7 @@ Choose a source with local Codex or Claude Code session data. The Windows launch
 
 - **VS Code extension:** VS Code Desktop 1.101+ and the Marketplace extension or a packaged VSIX. No separate Node.js installation is required.
 - **Windows launcher:** a prepared project checkout with package dependencies installed. At runtime, the launcher uses Node.js 22+ from `PATH` or the known Codex Desktop runtime.
+- **npx:** Node.js 22+. npm downloads the exporter on first use.
 - **Direct CLI:** Node.js 22+ and installed package dependencies.
 
 DOCX and PDF generation does not require Microsoft Word or LibreOffice.
@@ -60,7 +61,36 @@ Full-size originals: [HTML index](docs/screenshots/export-html-images.png) · [E
 | --- | --- | --- |
 | Windows launcher | Interactive Codex export outside VS Code | Double-click or run `export-codex-project-chats.cmd` |
 | Visual Studio Code extension | Guided export inside VS Code | Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode) or from a VSIX, then run `Chat Exporter: Export…` |
-| Direct Node.js CLI | Cross-platform use and automation | Run `node .\bin\export-codex-project-chats.mjs` with explicit options |
+| Command line with npx | Codex or Claude Code export without cloning this repository | Run `npx codex-claude-code-chat-exporter` |
+| Direct Node.js CLI | Cross-platform use and automation from a checkout | Run `node .\bin\export-codex-project-chats.mjs` with explicit options |
+
+## Command line with npx
+
+With Node.js 22+ installed, run the exporter from any folder. Name the source first, `codex` or `claude`. These commands list the projects in your local history:
+
+```powershell
+npx codex-claude-code-chat-exporter codex --list
+npx codex-claude-code-chat-exporter claude --list
+```
+
+Export all sessions of one source into a new folder:
+
+```powershell
+npx codex-claude-code-chat-exporter codex --all --profile readable --out C:\cx\codex
+npx codex-claude-code-chat-exporter claude --all --profile readable --out C:\cx\claude
+```
+
+On first use, npx asks before it downloads the package from npm. The export itself runs locally. If PowerShell blocks `npx.ps1`, write `npx.cmd` instead of `npx`. `npx.cmd` can misread paths that contain `&`, `%` or `^`; run the command in Git Bash for those.
+
+For scripts, add `--silent` directly after `npx`. It keeps npm's own notices out of the JSON output:
+
+```powershell
+npx --silent codex-claude-code-chat-exporter codex --list --report-format json
+```
+
+If you cancel with Ctrl+C, npx can end with its own exit code instead of 130.
+
+After the source, all options work as in the [Direct CLI](#direct-cli) and the [Claude Code guide](docs/claude-code-source.md). Add `--help` to see them.
 
 ## Windows launcher
 
@@ -242,7 +272,7 @@ See [SECURITY.md](SECURITY.md) for the full boundary.
 
 The exporter does not import sessions, rebuild Codex UI state, export cloud-only tasks without local files or export ordinary ChatGPT web conversations. It cannot guarantee complete redaction, future internal JSONL compatibility, immediate interruption inside every synchronous dependency or a real glyph for every Unicode grapheme. Unsupported valid PDF graphemes receive a visible marker that lists their code points; malformed UTF-16 fails closed.
 
-Raw snapshot copying and SHA-256 hashing are chunked, and embedded attachment payloads use the streamed asset path. This does not establish general multi-GB support: ordinary large JSON strings are still materialized while a record is projected, and DOCX/PDF construction retains substantial derived state in memory. Version 0.4 performs no destination free-space preflight; a write can still fail because space becomes insufficient. No multi-GB, huge ordinary-string, or bounded-memory DOCX/PDF claim is made.
+Raw snapshot copying and SHA-256 hashing are chunked, and embedded attachment payloads use the streamed asset path. This does not establish general multi-GB support: ordinary large JSON strings are still materialized while a record is projected, and DOCX/PDF construction retains substantial derived state in memory. The exporter performs no destination free-space preflight; a write can still fail because space becomes insufficient. No multi-GB, huge ordinary-string, or bounded-memory DOCX/PDF claim is made.
 
 Manual extension acceptance currently covers local VS Code Desktop on Windows. Other local desktop platforms are not explicitly blocked, but no Linux or macOS manual acceptance is claimed.
 

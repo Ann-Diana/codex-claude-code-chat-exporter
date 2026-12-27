@@ -4,7 +4,15 @@ All notable changes to this project are documented here.
 
 The latest published release is `v0.4.0`, dated 2026-09-23.
 
-The VS Code extension has its own version numbers, and its changes since `v0.4.0` come first. Changes to the export itself also apply to the command line in this repository.
+The VS Code extension has its own version numbers. Its changes since `v0.4.0` follow the notes for the command line. Changes to the export itself also apply to the command line.
+
+## 0.5.0
+
+- Run the command line without cloning the repository: `npx codex-claude-code-chat-exporter codex` for Codex and `npx codex-claude-code-chat-exporter claude` for Claude Code, followed by the usual options. Node.js 22 or later is required. The package contains only the command line, its fonts and the tested versions of all libraries, so later library updates arrive only with a new release. `THIRD_PARTY_LICENSES.txt` lists the licenses of the bundled libraries and fonts.
+- Export local Claude Code sessions from the command line, by project, single session or all at once.
+- Include every export change listed below for the VS Code extension, such as `--session`, `--session-filter` and tables in Word and PDF.
+- Hide the whole path of a local link in Word and PDF when a path with forward slashes contains an escaped closing parenthesis, as in `/srv/a\).docx`. Previously, the rest of the path stayed visible after the link label.
+- Keep the existing scripts in `bin` and their options. The archive format stays at version 1.
 
 ## VS Code extension since v0.4.0
 

@@ -7,6 +7,8 @@ node .\bin\export-claude-code-chats.mjs --list
 node .\bin\export-claude-code-chats.mjs --project C:\path\to\project --out C:\cc\claude-export --format docx,pdf
 ```
 
+Without a checkout, replace `node .\bin\export-claude-code-chats.mjs` with `npx codex-claude-code-chat-exporter claude`.
+
 Single sessions: `--list-sessions` (or `--list-sessions --json`) shows one line per transcript: its selection key, last change, working directory and title. A transcript without a recorded working directory shows `(unknown)` and its project folder, has no title and can still be exported. The selection key is the session ID; when transcripts in several project folders carry the same ID, each gets the key `<project folder>/<session id>` and is marked `ambiguous`, and the bare ID is refused with `AMBIGUOUS_SESSION_ID`. `--session <key>` exports exactly that transcript; repeat it for more. Write `--session=<key>` when the key starts with `--`. A shared ID in a folder whose name a terminal cannot show or pass unchanged has no usable key; export its project or use `--all`. `--session` cannot be combined with `--all`, `--project`, `--list` or `--list-sessions`, and the two lists cannot be combined with each other, `--all` or `--project`. In the manifest, `skipped_sources_outside_selection` counts files that were set aside and do not belong to the chosen sessions; sessions you did not choose are not counted there.
 
 `--list` prints a masked display for reading. For `--project`, use the `cwd` value of the chosen entry from the parsed `--list --json` output, or a local path; see [Project selection](#project-selection).

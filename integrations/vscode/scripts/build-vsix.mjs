@@ -10,6 +10,15 @@ import xmlJs from "xml-js";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { Marked, Renderer } from "marked";
 
+import {
+  compareOrdinal,
+  parseJsonFile,
+  productionPackages,
+  readInstalledPackage,
+  renderThirdPartyLicenses,
+  validateProductionLock,
+} from "../../../scripts/third-party-licenses.mjs";
+
 const defaultExtensionRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const defaultRepoRoot = path.resolve(defaultExtensionRoot, "..", "..");
 const FIXED_ARCHIVE_DATE = new Date("2000-01-01T00:00:00.000Z");
@@ -588,10 +597,12 @@ async function packageExporterRuntime({ repoRoot, stage, stageOwned }) {
     runtimeHashes.set(normalized, hash);
   };
 
-  // Build-only dependencies must not leak through either files or runtime metadata.
+  // Build-only dependencies and the npm package settings must not leak through either files or runtime metadata.
   const productionPackage = structuredClone(packageJson), productionLock = structuredClone(packageLock);
-  delete productionPackage.devDependencies;
-  delete productionLock.packages[""].devDependencies;
+  for (const field of ["devDependencies", "bin", "files"]) {
+    delete productionPackage[field];
+    delete productionLock.packages[""][field];
+  }
   for (const [key, entry] of Object.entries(productionLock.packages)) if (entry.dev === true) delete productionLock.packages[key];
   for (const [relativePath, value, source] of [
     ["package.json", productionPackage, packageSource], ["package-lock.json", productionLock, lockSource],
@@ -608,64 +619,12 @@ async function packageExporterRuntime({ repoRoot, stage, stageOwned }) {
   await copyRuntimeDirectory(path.join(repoRoot, "lib"), "lib", copyRuntimeFile);
   await copyRuntimeDirectory(path.join(repoRoot, "fonts"), "fonts", copyRuntimeFile);
 
-  const licenseSections = [
-    "Third-party production dependencies bundled in this VSIX",
-    "Generated deterministically from package-lock.json and installed package metadata.",
-    "",
-  ];
-  const productionPackages = Object.entries(packageLock.packages)
-    .filter(([key, value]) => key.startsWith("node_modules/") && value?.dev !== true)
-    .sort(([left], [right]) => compareOrdinal(left, right));
-  for (const [lockPath, lockEntry] of productionPackages) {
-    const installedRoot = path.join(repoRoot, ...lockPath.split("/"));
-    const installedPackage = parseJsonFile(await fs.readFile(path.join(installedRoot, "package.json"), "utf8"), `${lockPath}/package.json`);
-    validateInstalledProductionPackage(lockPath, lockEntry, installedPackage);
-    await copyRuntimeDirectory(installedRoot, lockPath, copyRuntimeFile, { skipNestedPackageTree: true });
-    const licenseSources = await selectLicenseSources(installedRoot);
-    licenseSections.push(
-      `Package: ${installedPackage.name}@${installedPackage.version}`,
-      `Declared license: ${String(installedPackage.license || lockEntry.license || "UNKNOWN")}`,
-      `Source: ${licenseSources.map((name) => `${lockPath}/${name}`).join(", ")}`,
-    );
-    for (const name of licenseSources) {
-      licenseSections.push("", await fs.readFile(path.join(installedRoot, name), "utf8"), "");
-    }
-    licenseSections.push("----", "");
+  for (const [lockPath, lockEntry] of productionPackages(packageLock)) {
+    await readInstalledPackage(repoRoot, lockPath, lockEntry);
+    await copyRuntimeDirectory(path.join(repoRoot, ...lockPath.split("/")), lockPath, copyRuntimeFile, { skipNestedPackageTree: true });
   }
-  const fontLicense = await fs.readFile(path.join(repoRoot, "fonts", "OFL.txt"), "utf8");
-  const symbolFontLicense = await fs.readFile(path.join(repoRoot, "fonts", "OFL-SYMBOLS.txt"), "utf8");
-  const emojiFontLicense = await fs.readFile(path.join(repoRoot, "fonts", "OFL-EMOJI.txt"), "utf8");
-  licenseSections.push(
-    "Bundled font assets",
-    "Noto Sans 2.015 and Noto Sans Mono 2.014",
-    "Declared license: SIL Open Font License 1.1",
-    "Source: fonts/OFL.txt",
-    "",
-    fontLicense,
-    "",
-    "----",
-    "",
-    "Bundled symbol font assets",
-    "Noto Sans Symbols 2.003 and Noto Sans Symbols 2 2.008",
-    "Declared license: SIL Open Font License 1.1",
-    "Source: fonts/OFL-SYMBOLS.txt",
-    "",
-    symbolFontLicense,
-    "",
-    "----",
-    "",
-    "Bundled monochrome emoji font asset",
-    "Noto Emoji 3.002 at Google Fonts commit ade3d1533e06b2b1462ffcde8e08b129627ca360",
-    "Declared license: SIL Open Font License 1.1",
-    "Source: fonts/OFL-EMOJI.txt",
-    "",
-    emojiFontLicense,
-    "",
-    "----",
-    "",
-  );
   const thirdPartyRelative = "THIRD_PARTY_LICENSES.txt";
-  const thirdPartyBytes = Buffer.from(`${licenseSections.join("\n").replaceAll("\r\n", "\n").trimEnd()}\n`, "utf8");
+  const thirdPartyBytes = Buffer.from(await renderThirdPartyLicenses(repoRoot, packageLock), "utf8");
   await writeOwnedStageFile(stageOwned, stage, path.join(stage, RUNTIME_ROOT, thirdPartyRelative), thirdPartyBytes);
   runtimeHashes.set(thirdPartyRelative, createHash("sha256").update(thirdPartyBytes).digest("hex"));
 
@@ -750,38 +709,6 @@ function projectJsonSource(source, projected) {
   return result;
 }
 
-function validateProductionLock(packageJson, packageLock) {
-  if (!Number.isSafeInteger(packageLock?.lockfileVersion) || packageLock.lockfileVersion < 3 || !packageLock.packages || typeof packageLock.packages !== "object") {
-    throw new Error("package-lock.json must be a reproducible npm lockfileVersion 3 package map");
-  }
-  const declared = packageJson.dependencies || {};
-  const locked = packageLock.packages[""]?.dependencies || {};
-  if (JSON.stringify(sortObject(declared)) !== JSON.stringify(sortObject(locked))) throw new Error("package.json production dependencies differ from package-lock.json");
-  for (const script of ["preinstall", "install", "postinstall"]) {
-    if (typeof packageJson.scripts?.[script] === "string") throw new Error(`Root package contains an install script: ${script}`);
-  }
-  for (const [lockPath, entry] of Object.entries(packageLock.packages)) {
-    if (!lockPath.startsWith("node_modules/") || entry?.dev === true) continue;
-    if (typeof entry.version !== "string" || !entry.version || typeof entry.integrity !== "string" || !entry.integrity.startsWith("sha512-")) {
-      throw new Error(`Production dependency lacks a reproducible version or SHA-512 lock entry: ${lockPath}`);
-    }
-    if (typeof entry.resolved !== "string" || !entry.resolved.startsWith("https://registry.npmjs.org/")) {
-      throw new Error(`Production dependency has an unexpected resolution source: ${lockPath}`);
-    }
-    if (entry.hasInstallScript === true) throw new Error(`Production dependency declares an install script: ${lockPath}`);
-  }
-}
-
-function validateInstalledProductionPackage(lockPath, lockEntry, installedPackage) {
-  const expectedName = lockEntry.name || lockPath.slice(lockPath.lastIndexOf("node_modules/") + "node_modules/".length);
-  if (installedPackage.name !== expectedName || installedPackage.version !== lockEntry.version) {
-    throw new Error(`Installed production dependency differs from package-lock.json: ${lockPath}`);
-  }
-  for (const script of ["preinstall", "install", "postinstall"]) {
-    if (typeof installedPackage.scripts?.[script] === "string") throw new Error(`Production dependency contains an install script: ${installedPackage.name} (${script})`);
-  }
-}
-
 async function copyRuntimeDirectory(sourceRoot, runtimeRelativeRoot, copyRuntimeFile, options = {}) {
   const rootStat = await fs.lstat(sourceRoot);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error(`Runtime source must be a regular directory: ${sourceRoot}`);
@@ -808,18 +735,6 @@ async function copyRuntimeDirectory(sourceRoot, runtimeRelativeRoot, copyRuntime
   await visit(sourceRoot, runtimeRelativeRoot);
 }
 
-async function selectLicenseSources(packageRoot) {
-  const names = await fs.readdir(packageRoot);
-  const licenseFiles = names.filter((name) => {
-    const lower = name.toLowerCase();
-    return lower.startsWith("license") || lower.startsWith("copying") || lower.startsWith("notice");
-  }).sort(compareOrdinal);
-  if (licenseFiles.length) return licenseFiles;
-  const readme = names.filter((name) => name.toLowerCase().startsWith("readme")).sort(compareOrdinal)[0];
-  if (!readme) throw new Error(`Production dependency lacks a license or README source: ${packageRoot}`);
-  return [readme];
-}
-
 async function ensureOwnedStageDirectory(stageOwned, stage, relativePath) {
   const normalized = String(relativePath).replaceAll("\\", "/");
   let current = path.resolve(stage);
@@ -835,18 +750,6 @@ function normalizeRuntimeRelativePath(relativePath) {
   const segments = normalized.split("/");
   if (!normalized || normalized.startsWith("/") || segments.some((segment) => !segment || segment === "." || segment === "..")) throw new Error(`Unsafe packaged runtime path: ${relativePath}`);
   return normalized;
-}
-
-function parseJsonFile(text, label) {
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    throw new Error(`Invalid ${label}: ${error?.message || error}`, { cause: error });
-  }
-}
-
-function sortObject(value) {
-  return Object.fromEntries(Object.entries(value || {}).sort(([left], [right]) => compareOrdinal(left, right)));
 }
 
 async function createOwnedStageDirectory(stageOwned, stage, relativePath) {
@@ -1065,10 +968,6 @@ function createContentTypes(stageOwned, stage) {
   const defaults = [...extensions].sort(compareOrdinal).map((extension) => `  <Default Extension="${escapeXml(extension)}" ContentType="${escapeXml(known.get(extension) || "application/octet-stream")}"/>`);
   const overrides = extensionless.sort(compareOrdinal).map((relative) => `  <Override PartName="/${escapeXml(relative)}" ContentType="application/octet-stream"/>`);
   return `<?xml version="1.0" encoding="utf-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n${[...defaults, ...overrides].join("\n")}\n</Types>\n`;
-}
-
-function compareOrdinal(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 async function writeZipArchive({ stage, archivePath }) {

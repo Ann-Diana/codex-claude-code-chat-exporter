@@ -1,1 +1,2 @@
 fonts/OFL-EMOJI.txt -text -diff
+bin/codex-claude-code-chat-exporter.mjs text eol=lf
