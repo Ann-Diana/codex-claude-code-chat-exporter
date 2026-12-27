@@ -249,10 +249,64 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "a", "file-link"], ["text", " end"]]],
     [String.raw`(see [folder](C:\(old\(new\\) today).`,
       [["text", "(see "], ["link", "folder", "file-link"], ["text", " today)."]]],
+    [String.raw`[a](/srv/demo/a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\)/b/c.docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](/srv/demo/a\) b.docx) and [c](/srv/demo/c.docx)`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "c", "file-link"]]],
+    [String.raw`([a](/srv/demo/a\)/b.docx) today) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", " today) end"]]],
+    [String.raw`[a](/srv/demo/a(b\)c)d) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](file:///srv/a\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`[a](C:\Demo\Plan \(1\).docx) end`,
+      [["link", "a", "file-link"], ["text", " end"]]],
+    [String.raw`([a](/srv/demo\)/[b](https://example.invalid/b)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "https://example.invalid/b"], ["text", ") end"]]],
+    [String.raw`([a](/srv/demo\)/[b](https:/example.invalid/b)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "https://example.invalid/b"], ["text", ") end"]]],
+    [String.raw`([a](/srv/demo\)/[b](../docs/b.md)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "invalid-link"], ["text", ") end"]]],
+    [String.raw`[a](ftp://example.invalid/a\) b [c](1).docx) end`,
+      [["link", "a", "unsupported-protocol"], ["text", " b "], ["link", "c", "invalid-link"], ["text", ".docx) end"]]],
+    [String.raw`(see [folder](C:\Demo\) for details) end`,
+      [["text", "(see "], ["link", "folder", "file-link"], ["text", " for details) end"]]],
+    [String.raw`(see [drive](C:\), then [folder](\\server\share\)). a) b)`,
+      [["text", "(see "], ["link", "drive", "file-link"], ["text", ", then "], ["link", "folder", "network-path"], ["text", "). a) b)"]]],
+    [String.raw`[a](/srv/demo/a\) and [b](https://example.invalid/b))`,
+      [["link", "a", "file-link"], ["text", " and "], ["link", "b", "https://example.invalid/b"], ["text", ")"]]],
+    [String.raw`[w](https://example.invalid/a\)b) end`,
+      [["link", "w", "https://example.invalid/a/"], ["text", "b) end"]]],
     [String.raw`[w](https://example.invalid/a\(b) end`,
       [["text", String.raw`[w](https://example.invalid/a\(b) end`]]],
   ];
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
+});
+
+test("document model keeps all text after a Windows folder link with a trailing separator", () => {
+  // Shows links as "<label>", so that visible parts of a path stand out.
+  const shown = (text) => parseDocumentBlocks(text)[0].inlines.map((inline) => inline.kind === "link" ? `<${inline.label}>` : inline.text).join("");
+  const rests = [
+    " and README.md) thanks :)", " and plan.docx) Then a) open, b) check.", " copy) end", " and more) end", ") end", " is ready :)",
+    "-content before the move) end", "-folder and README.md) end", "-plan.docx) end", "-2.5) end",
+    String.raw`\*.log, no subfolders) end`, String.raw`\temp) end`, String.raw`→\\server\backup) end`, String.raw`→C:\New\plan.docx) end`,
+    " and plan.docx) Add `)` at the end.",
+  ];
+  for (const folder of ["C:\\Demo\\", "C:/Demo\\", "/C:/Demo\\", "file:///C:/Demo\\", "file:///c%3A/Demo\\", "file://localhost/C:/Demo\\", "\\\\server\\share\\", "//server/share\\", "file://server/share\\", "Demo\\"]) {
+    for (const rest of rests) assert.equal(shown(`(see [a](${folder})${rest}`), `(see <a>${rest}`, folder + rest);
+    assert.equal(shown(`(see [a](${folder})|[b](https://example.invalid/)) end`), "(see <a>|<b>) end");
+    assert.equal(shown(`(see [a](${folder})/[src\\b.js](https://example.invalid/b.js)) end`), "(see <a>/<src\\b.js>) end");
+  }
+
+  const [table] = parseDocumentBlocks("| Path | Note |\n|---|---|\n| (see [a](C:\\Demo\\)\\|[b](https://example.invalid/)) | done |");
+  assert.match(JSON.stringify(table), /"target":"https:\/\/example\.invalid\/"/u);
+
+  // The lines of a list item are parsed separately.
+  const blocks = parseDocumentBlocks("- Copy the files (from\n  [a](C:\\Demo\\) to the target) before the update.");
+  const inlines = blocks.flatMap((block) => block.inlines ?? block.items.flatMap((item) => item.inlines));
+  assert.ok(inlines.some((inline) => inline.text === " to the target) before the update."));
 });
 
 test("document model keeps an unclosed link target from swallowing later links", () => {
@@ -701,6 +755,15 @@ test("many escaped parentheses in link targets are parsed in linear time", () =>
   const started = Date.now();
   for (const part of ["[a](\\(", "[a](/x\\(", "[a](https://example.invalid/\\(", "[a](/x\\(y) ", "\\\\[a](/x\\\\\\("]) {
     const text = part.repeat(100000);
+    for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
+  }
+  assert.ok(Date.now() - started < 10000);
+});
+
+test("many paths with an escaped closing parenthesis are parsed in linear time", () => {
+  const started = Date.now();
+  for (const part of ["[a](/x\\)y ", "([a](/x\\)y.md) ", "([a](/x\\)[b](/y) ", "[a](C:\\x\\)y"]) {
+    const text = part.repeat(50000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
   assert.ok(Date.now() - started < 10000);
