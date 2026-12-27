@@ -265,6 +265,10 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "a", "file-link"], ["text", " end"]]],
     [String.raw`([a](/srv/demo\)/[b](https://example.invalid/b)) end`,
       [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "https://example.invalid/b"], ["text", ") end"]]],
+    [String.raw`([a](/srv/demo\)/[b](https:/example.invalid/b)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "https://example.invalid/b"], ["text", ") end"]]],
+    [String.raw`([a](/srv/demo\)/[b](../docs/b.md)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "invalid-link"], ["text", ") end"]]],
     [String.raw`[a](ftp://example.invalid/a\) b [c](1).docx) end`,
       [["link", "a", "unsupported-protocol"], ["text", " b "], ["link", "c", "invalid-link"], ["text", ".docx) end"]]],
     [String.raw`(see [folder](C:\Demo\) for details) end`,
@@ -290,7 +294,7 @@ test("document model keeps all text after a Windows folder link with a trailing 
     String.raw`\*.log, no subfolders) end`, String.raw`\temp) end`, String.raw`→\\server\backup) end`, String.raw`→C:\New\plan.docx) end`,
     " and plan.docx) Add `)` at the end.",
   ];
-  for (const folder of ["C:\\Demo\\", "C:/Demo\\", "file:///C:/Demo\\", "\\\\server\\share\\", "Demo\\"]) {
+  for (const folder of ["C:\\Demo\\", "C:/Demo\\", "/C:/Demo\\", "file:///C:/Demo\\", "file:///c%3A/Demo\\", "file://localhost/C:/Demo\\", "\\\\server\\share\\", "//server/share\\", "file://server/share\\", "Demo\\"]) {
     for (const rest of rests) assert.equal(shown(`(see [a](${folder})${rest}`), `(see <a>${rest}`, folder + rest);
     assert.equal(shown(`(see [a](${folder})|[b](https://example.invalid/)) end`), "(see <a>|<b>) end");
     assert.equal(shown(`(see [a](${folder})/[src\\b.js](https://example.invalid/b.js)) end`), "(see <a>/<src\\b.js>) end");

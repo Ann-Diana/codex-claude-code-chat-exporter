@@ -14,7 +14,8 @@ export const LOCAL_TARGET_MARKERS = ["SecretShare", "Private Docs", "Private%20D
 const LONG_FOLDER = "Private Docs/".repeat(40);
 
 // `title` is what Word and PDF show; all other output keeps the recorded text.
-// `body` is the message text in the document, where it matters that no text is lost.
+// `body` is the message text in Word, where it matters that no text is lost.
+// `web` is a web link that has to stay clickable in Word and PDF.
 export const DOCUMENT_TITLE_CASES = [
   { name: "Windows path with spaces and a label-like file name", prompt: "Please check [notes](C:\\Private Docs\\Plan [final](1).docx)", title: "Please check notes" },
   { name: "POSIX path", prompt: "Please check [notes](/srv/Private Docs/plan.md) today", title: "Please check notes today" },
@@ -28,7 +29,9 @@ export const DOCUMENT_TITLE_CASES = [
   { name: "list markers around a folder with a trailing separator", prompt: "(first a) test and b) [folder](C:\\Private Docs\\) copy) today", title: "(first a) test and b) folder copy) today", body: "(first a) test and b) folder [local file not included] copy) today" },
   { name: "file pattern after a folder with a trailing separator", prompt: "Only delete the logs ([logs](C:\\Private Docs\\)\\*.log, no subfolders).", title: "Only delete the logs (logs\\*.log, no subfolders).", body: "Only delete the logs (logs [local file not included]\\*.log, no subfolders)." },
   { name: "network path after a folder with a trailing separator", prompt: "(copy [local](C:\\Private Docs\\)→\\\\server\\backup) then check", title: "(copy local→\\\\server\\backup) then check", body: "(copy local [local file not included]→\\\\server\\backup) then check" },
-  { name: "web link directly after a folder with a trailing separator", prompt: "Sources ([local](C:\\Private Docs\\)/[src\\app.js](https://example.invalid/app.js))", title: "Sources (local/[src\\app.js](https://example.invalid/app.js))", body: "Sources (local [local file not included]/src\\app.js" },
+  { name: "web link directly after a folder with a trailing separator", prompt: "Sources ([local](C:\\Private Docs\\)/[src\\app.js](https://example.invalid/app.js))", title: "Sources (local/[src\\app.js](https://example.invalid/app.js))", body: "Sources (local [local file not included]/src\\app.js", web: "https://example.invalid/app.js" },
+  { name: "folder with a leading slash before the drive letter", prompt: "(back up [logs](/C:/Private Docs\\) before you delete them) and go on", title: "(back up logs before you delete them) and go on", body: "(back up logs [local file not included] before you delete them) and go on" },
+  { name: "web link after an escaped closing parenthesis in a path", prompt: "(see [notes](/srv/Private Docs\\)/[b](https:/example.invalid/b)) today", title: "(see notes/[b](https:/example.invalid/b)) today", body: "(see notes [local file not included]/b", web: "https://example.invalid/b" },
   { name: "open parenthesis after a folder separator", prompt: "Please check [notes](C:\\Private Docs\\(draft.docx) today", title: "Please check notes today" },
   { name: "several local links", prompt: "Compare [a](C:\\Private Docs\\a.md), [b](/srv/Private Docs/b.md) and [c](\\\\files\\SecretShare\\c.md)", title: "Compare a, b and c" },
   { name: "local link and web link", prompt: "Compare [a](C:\\Private Docs\\a.md) with [b](https://example.invalid/b)", title: "Compare a with [b](https://example.invalid/b)" },
@@ -134,11 +137,14 @@ export async function readDocumentTitles(outputDirectory, row) {
   const documentXml = await zip.file("word/document.xml").async("string");
   const heading = documentXml.match(/<w:p>(?:(?!<\/w:p>).)*?<w:pStyle w:val="Title"\/>.*?<\/w:p>/su)?.[0];
   const coreXml = await zip.file("docProps/core.xml").async("string");
+  const relationships = await zip.file("word/_rels/document.xml.rels").async("string");
+  const pdf = await fs.readFile(path.join(outputDirectory, row.pdf_file));
   return {
     heading: xmlText(heading, "w:t"),
     property: xmlText(coreXml, "dc:title"),
-    pdf: pdfTitle(await fs.readFile(path.join(outputDirectory, row.pdf_file))),
+    pdf: pdfTitle(pdf),
     documentText: xmlText(documentXml, "w:t"),
+    linksTo: (target) => relationships.includes(`Target="${target}"`) && pdf.includes(`/URI (${target})`),
   };
 }
 

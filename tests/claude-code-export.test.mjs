@@ -2336,13 +2336,14 @@ test("Word and PDF titles taken from the first message hide local link targets",
       const out = path.join(root, exportProfile);
       const result = await exportClaudeCodeArchive({ claudeHome: home, outputDirectory: out, scope: "all", exportProfile, documentFormats: ["docx", "pdf"] });
       const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
-      for (const [index, { name, prompt, title, body, customTitle: custom, recorded = custom || prompt }] of cases.entries()) {
+      for (const [index, { name, prompt, title, body, web, customTitle: custom, recorded = custom || prompt }] of cases.entries()) {
         const label = `${exportProfile}: ${name}`;
         const row = manifest.sessions.find((session) => session.session_id === id(index));
-        const { documentText, ...titles } = await readDocumentTitles(out, row);
+        const { documentText, linksTo, ...titles } = await readDocumentTitles(out, row);
         assert.deepEqual(titles, { heading: title, property: title, pdf: title }, label);
         if (!custom) assertNoLocalTarget(documentText, label);
         if (body) assert.ok(documentText.includes(body), `${label}: the document keeps the visible text`);
+        if (web) assert.ok(linksTo(web), `${label}: the web link stays clickable`);
         assertCompleteCharacters(documentText, label);
         assert.equal(row.title, recorded.length > 96 ? `${recorded.slice(0, 95).trimEnd()}…` : recorded, `${label}: the manifest keeps the recorded title`);
         const markdown = decodeEntities(await fs.readFile(path.join(out, row.markdown_file), "utf8"));
