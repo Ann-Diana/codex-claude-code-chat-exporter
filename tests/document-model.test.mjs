@@ -261,14 +261,12 @@ test("document model ends a link target at its matching parenthesis", () => {
       [["link", "a", "file-link"], ["text", " end"]]],
     [String.raw`[a](file:///srv/a\).docx) end`,
       [["link", "a", "file-link"], ["text", " end"]]],
-    [String.raw`[a](C:/Demo/a\).docx) end`,
+    [String.raw`[a](C:\Demo\Plan \(1\).docx) end`,
       [["link", "a", "file-link"], ["text", " end"]]],
-    [String.raw`[a](C:\Demo\a\).docx) end`,
-      [["link", "a", "file-link"], ["text", " end"]]],
-    [String.raw`[a](C:\Demo\a\)\b\c.docx) end`,
-      [["link", "a", "file-link"], ["text", " end"]]],
-    [String.raw`[a](\\server\share\a\).docx) end`,
-      [["link", "a", "network-path"], ["text", " end"]]],
+    [String.raw`([a](/srv/demo\)/[b](https://example.invalid/b)) end`,
+      [["text", "("], ["link", "a", "file-link"], ["text", "/"], ["link", "b", "https://example.invalid/b"], ["text", ") end"]]],
+    [String.raw`[a](ftp://example.invalid/a\) b [c](1).docx) end`,
+      [["link", "a", "unsupported-protocol"], ["text", " b "], ["link", "c", "invalid-link"], ["text", ".docx) end"]]],
     [String.raw`(see [folder](C:\Demo\) for details) end`,
       [["text", "(see "], ["link", "folder", "file-link"], ["text", " for details) end"]]],
     [String.raw`(see [drive](C:\), then [folder](\\server\share\)). a) b)`,
@@ -283,34 +281,23 @@ test("document model ends a link target at its matching parenthesis", () => {
   for (const [text, expected] of cases) assert.deepEqual(inlinesOf(text), expected, text);
 });
 
-test("document model tells an escaped parenthesis in a Windows path from the last folder separator", () => {
+test("document model keeps all text after a Windows folder link with a trailing separator", () => {
   // Shows links as "<label>", so that visible parts of a path stand out.
   const shown = (text) => parseDocumentBlocks(text)[0].inlines.map((inline) => inline.kind === "link" ? `<${inline.label}>` : inline.text).join("");
-  const cases = [
-    // The next word continues the path.
-    [String.raw`[a](C:\Demo\a\)\plan.docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\)\new version) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\)(Draft)\plan.docx) end`, "<a> end"],
-    [String.raw`[a](C:\Demo\a\)[old]\plan.docx) end`, "<a> end"],
-    [String.raw`(see [a](C:\Demo\a\)-b\new plan.docx) in phase 2) end`, "(see <a> in phase 2) end"],
-    [String.raw`(see [a](C:\Demo\a\)-b.docx)) end`, "(see <a>) end"],
-    [String.raw`(see [a](C:\Demo\) and plan.docx) and [b](C:\Demo\a\)\b.pdf)`, "(see <a> and plan.docx) and <b>"],
-    // Everything else can be visible text, so it stays.
-    [String.raw`(see [a](C:\Demo\)-content before the move) end`, "(see <a>-content before the move) end"],
-    [String.raw`(see [a](C:\Demo\)-folder and README.md) end`, "(see <a>-folder and README.md) end"],
-    [String.raw`(see [a](C:\Demo\) and README.md) thanks :)`, "(see <a> and README.md) thanks :)"],
-    [String.raw`(see [a](C:\Demo\) and plan.docx) Then a) open, b) check.`, "(see <a> and plan.docx) Then a) open, b) check."],
-    [String.raw`(first a) test and b) [a](C:\Demo\) copy) end`, "(first a) test and b) <a> copy) end"],
-    [String.raw`(see [a](C:\Demo\), then C:\New\plan.docx) end`, "(see <a>, then C:\\New\\plan.docx) end"],
-    [String.raw`(moved [a](C:\Demo\)→C:\New\plan.docx) end`, "(moved <a>→C:\\New\\plan.docx) end"],
-    [String.raw`(see [a](C:\Demo\)-2.5) end`, "(see <a>-2.5) end"],
-    [String.raw`[a](C:\Demo\) and more) end`, "<a> and more) end"],
-    [String.raw`[a](C:\Demo\) is ready :)`, "<a> is ready :)"],
-    [String.raw`[a](C:\Demo\)) end`, "<a>) end"],
-    [String.raw`([a](C:\Demo\)/[b](C:\New)) end`, "(<a>/<b>) end"],
-    ["(see [a](C:\\Demo\\) and plan.docx) Add `)` at the end.", "(see <a> and plan.docx) Add `)` at the end."],
+  const rests = [
+    " and README.md) thanks :)", " and plan.docx) Then a) open, b) check.", " copy) end", " and more) end", ") end", " is ready :)",
+    "-content before the move) end", "-folder and README.md) end", "-plan.docx) end", "-2.5) end",
+    String.raw`\*.log, no subfolders) end`, String.raw`\temp) end`, String.raw`→\\server\backup) end`, String.raw`→C:\New\plan.docx) end`,
+    " and plan.docx) Add `)` at the end.",
   ];
-  for (const [text, expected] of cases) assert.equal(shown(text), expected, text);
+  for (const folder of ["C:\\Demo\\", "C:/Demo\\", "file:///C:/Demo\\", "\\\\server\\share\\", "Demo\\"]) {
+    for (const rest of rests) assert.equal(shown(`(see [a](${folder})${rest}`), `(see <a>${rest}`, folder + rest);
+    assert.equal(shown(`(see [a](${folder})|[b](https://example.invalid/)) end`), "(see <a>|<b>) end");
+    assert.equal(shown(`(see [a](${folder})/[src\\b.js](https://example.invalid/b.js)) end`), "(see <a>/<src\\b.js>) end");
+  }
+
+  const [table] = parseDocumentBlocks("| Path | Note |\n|---|---|\n| (see [a](C:\\Demo\\)\\|[b](https://example.invalid/)) | done |");
+  assert.match(JSON.stringify(table), /"target":"https:\/\/example\.invalid\/"/u);
 
   // The lines of a list item are parsed separately.
   const blocks = parseDocumentBlocks("- Copy the files (from\n  [a](C:\\Demo\\) to the target) before the update.");
@@ -769,9 +756,9 @@ test("many escaped parentheses in link targets are parsed in linear time", () =>
   assert.ok(Date.now() - started < 10000);
 });
 
-test("many Windows paths with an escaped closing parenthesis are parsed in linear time", () => {
+test("many paths with an escaped closing parenthesis are parsed in linear time", () => {
   const started = Date.now();
-  for (const part of ["[a](C:\\x\\)y ", "([a](C:\\x\\)y.md) ", "([a](\\\\x\\)y z", "[a](\\\\x\\)y"]) {
+  for (const part of ["[a](/x\\)y ", "([a](/x\\)y.md) ", "([a](/x\\)[b](/y) ", "[a](C:\\x\\)y"]) {
     const text = part.repeat(50000);
     for (const end of ["", ")".repeat(100000)]) assert.ok(parseDocumentBlocks(text + end).length);
   }
