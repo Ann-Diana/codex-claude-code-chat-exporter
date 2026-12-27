@@ -1,5 +1,6 @@
 // Builds the npm package for a release: from the committed state, with dependencies freshly installed
-// from the lockfile. The archive is stored in dist only after the package tests passed with it.
+// from the lockfile. The archive and its checksum are stored in a folder named after the commit, and only
+// after the package tests passed with this archive.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -16,6 +17,9 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
 if (git("status", "--porcelain")) throw new Error("Commit or remove local changes first. The package is built from the committed state.");
 const commit = git("rev-parse", "HEAD");
+// A failed build must not leave an earlier archive of the same commit behind.
+const target = path.join(repoRoot, "dist", "npm", commit);
+await fs.rm(target, { recursive: true, force: true });
 
 const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "npm-release-")));
 try {
@@ -31,12 +35,13 @@ try {
   const archive = path.join(temp, name);
   npm(["run", "test:npm"], { env: { ...env, NPM_PACKAGE_ARCHIVE: archive } });
 
-  const target = path.join(repoRoot, "dist", name);
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.copyFile(archive, target);
-  console.log(`\nTested package: ${target}`);
+  const checksum = createHash("sha256").update(await fs.readFile(archive)).digest("hex");
+  await fs.mkdir(target, { recursive: true });
+  await fs.copyFile(archive, path.join(target, name));
+  await fs.writeFile(path.join(target, `${name}.sha256`), `${checksum}  ${name}\n`);
+  console.log(`\nTested package: ${path.join(target, name)}`);
   console.log(`Source commit: ${commit}`);
-  console.log(`SHA-256: ${createHash("sha256").update(await fs.readFile(target)).digest("hex")}`);
+  console.log(`SHA-256: ${checksum}`);
 } finally {
   await fs.rm(temp, { recursive: true, force: true });
 }

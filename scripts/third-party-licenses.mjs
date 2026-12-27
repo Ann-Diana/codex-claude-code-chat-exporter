@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const DOCUMENTED_NOTICES = new Map([
   ["brotli@1.3.3", "657e4a0991f97cbd3debe89a0b1d648c69d07cd46d5e62fdbd000bb91f96beaf"],
   ["dfa@1.2.0", "6b79cd64bf491daa3d22891d8aa55add2d4938db29a423d4c4d58b5c89ea2586"],
-  ["fontkit@2.0.4", "1a9a1230fcac0334f5f6e69e560e9668d2e1526b1d62ca9b19d5afa67f213d05"],
+  ["fontkit@2.0.4", "a0470a77624648822df390d4676d75bbf57728bdca3347be7be251d950886409"],
 ]);
 const NOTICE_DIRECTORY = fileURLToPath(new URL("./third-party-notices/", import.meta.url));
 const MIT_TEXT = /Permission is hereby granted, free of charge,.+THE SOFTWARE IS PROVIDED "AS IS".+OTHER DEALINGS IN THE SOFTWARE\./i;

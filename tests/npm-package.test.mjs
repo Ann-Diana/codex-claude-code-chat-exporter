@@ -148,7 +148,11 @@ test("the package brings a complete license notice for every runtime dependency"
     const id = `${name.slice(name.lastIndexOf("node_modules/") + "node_modules/".length)}@${entry.version}`;
     assert.match(sections.get(id) ?? "", /Permission is hereby granted|Permission to use, copy|Apache License|Redistribution and use|Blue Oak Model License/, id);
   }
-  for (const text of ["Copyright (c) 2014-present Devon Govett", "Copyright (c) 2012 Niklas von Hertzen", "Copyright © 2007,2008,2009,2010  Red Hat, Inc."]) assert.ok(sections.get("fontkit@2.0.4").includes(text), text);
+  const fontkit = sections.get("fontkit@2.0.4");
+  for (const text of ["Copyright (c) 2014-present Devon Govett", "Copyright (c) 2012 Niklas von Hertzen", "Copyright © 2015  Mozilla Foundation.", "Copyright © 2015  Google, Inc.", "Copyright © 2012  Google, Inc.", "Copyright © 2007,2008,2009,2010  Red Hat, Inc."]) assert.ok(fontkit.includes(text), text);
+  const fontkitFiles = fontkit.match(/^src\/\S+$/gm);
+  assert.equal(fontkitFiles.length, 11);
+  for (const file of fontkitFiles) await fs.access(path.join(repositoryRoot, "node_modules", "fontkit", file));
   const brotli = sections.get("brotli@1.3.3");
   for (const text of ["Copyright 2013 Google Inc. All Rights Reserved.", "Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.", "END OF TERMS AND CONDITIONS"]) assert.ok(brotli.includes(text), text);
   const decoder = path.join(repositoryRoot, "node_modules", "brotli", "dec");
