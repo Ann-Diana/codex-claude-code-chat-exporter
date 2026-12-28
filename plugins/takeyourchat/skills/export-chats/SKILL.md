@@ -69,13 +69,20 @@ npx --yes codex-claude-code-chat-exporter@0.5.0 claude <scope> --profile <profil
 - **Codex only:** `--session-filter conversations` leaves out subagents and automatic approval reviews. Offer it for a project or all chats. It does not work with `--session`.
 - **Target folder:** use an absolute path to a new folder, for example `chat-export-codex-20260801-100000` in the user's Documents folder, without a slash or backslash at the end. If the folder exists, choose another name. Avoid Git repositories and shared or synced folders unless the user wants one.
 
-### Quote for the shell
+### Check and quote every value
 
-The commands are written for Bash, Zsh and PowerShell. Do not run them in `cmd.exe`, where single quotes do not work. These rules apply to every project path, target folder and chat key:
+The commands are written for Bash, Zsh and PowerShell. Do not run them in `cmd.exe`, where single quotes do not work. Before you show a command, check every project path, target folder and chat key in it:
 
-- Put the value in single quotes, so that the shell expands nothing in it.
+- **`npx.cmd` and special characters:** use `npx.cmd` only if PowerShell blocks `npx.ps1`, and never if a value contains `&`, `%`, `^` or `!`. Quotes do not help: `npx.cmd` can turn `'C:\Work\R&D'` into `C:\Work\R`. In that case start npx through Node.js in PowerShell and show both lines as the command:
+
+  ```powershell
+  $npx = Join-Path (Split-Path (Get-Command npx.cmd).Source) 'node_modules\npm\bin\npx-cli.js'
+  node $npx --yes codex-claude-code-chat-exporter@0.5.0 <source> <options>
+  ```
+
+  If `npx-cli.js` is not there, offer Git Bash.
+- **Quotes:** put the value in single quotes, so that the shell expands nothing in it.
 - **Apostrophe in the value:** in Bash and Zsh, write `'\''` for each `'`. In PowerShell, double each one, also the typographic `‘`, `’`, `‚` and `‛`.
-- **PowerShell blocks `npx.ps1`:** write `npx.cmd` instead of `npx`, but only if no value contains `&`, `%`, `^` or `!`. `npx.cmd` can change these characters.
 - **Git Bash on Windows:** do not use it for a value that starts with `/`. Git Bash turns it into a Windows path. Use PowerShell instead. On Windows, a Codex project with a POSIX path such as `/work/app` cannot be exported on its own; offer single chats.
 
 If you cannot be sure that a value arrives unchanged, do not run the command. Say which value is the problem and offer another shell, or another target folder if that is the cause. Never widen the scope to get around it.
