@@ -11,7 +11,32 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests that only change the plugin folder, docs/ or Markdown files in
+  # the root run the documentation test. Everything else runs all tests, also
+  # when this job fails or cannot tell what changed.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+      - id: files
+        if: github.event_name == 'pull_request'
+        # The checked out merge commit has the base branch as its first parent.
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^(plugins/|docs/|[^/]+\.md$)' <<< "$files"; then
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The branch rules require every matrix job by name. A skipped matrix would
+  # not report these names, so its jobs always start and choose their test.
   test:
+    needs: scope
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,10 +50,15 @@ jobs:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
       - run: npm ci
-      - run: npm test
+      - if: needs.scope.outputs.docs-only != 'true'
+        run: npm test
+      - if: needs.scope.outputs.docs-only == 'true'
+        run: npm run test:docs
 
   macos:
     name: test (macos-latest, 22)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
