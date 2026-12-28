@@ -623,22 +623,35 @@ test("root README references the approved local visuals and output targets", asy
 test("TakeYourChat plugin manifests, install commands and pinned package version agree", async () => {
   const read = (...parts) => fs.readFile(path.join(repositoryRoot, ...parts), "utf8");
   const marketplace = JSON.parse(await read(".claude-plugin", "marketplace.json"));
-  const [entry] = marketplace.plugins;
+  const entry = marketplace.plugins.find((plugin) => plugin.name === "takeyourchat");
+  assert.ok(entry, "TakeYourChat is missing in the marketplace");
   const plugin = JSON.parse(await read(entry.source, ".claude-plugin", "plugin.json"));
   const pluginReadme = await read(entry.source, "README.md");
   const skill = await read(entry.source, "skills", "export-chats", "SKILL.md");
 
-  assert.equal(marketplace.plugins.length, 1);
   assert.equal(plugin.name, entry.name);
   assert.equal(plugin.description, entry.description);
   assert.ok((await read("CHANGELOG.md")).includes(`### ${plugin.displayName} ${plugin.version}`));
   for (const text of [await read("README.md"), pluginReadme]) {
-    assert.ok(text.includes(`codex plugin add ${plugin.name}@${marketplace.name}`));
-    assert.ok(text.includes(`claude plugin install ${plugin.name}@${marketplace.name}`));
+    for (const command of [
+      "codex plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter",
+      `codex plugin add ${plugin.name}@${marketplace.name}`,
+      "claude plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter",
+      `claude plugin install ${plugin.name}@${marketplace.name}`,
+    ]) assert.ok(text.split(/\r?\n/u).includes(command), command);
   }
-  const pinnedVersions = [...`${pluginReadme}\n${skill}`.matchAll(/codex-claude-code-chat-exporter@([0-9.]+[0-9])/gu)].map((match) => match[1]);
-  assert.ok(pinnedVersions.length > 0);
-  assert.equal(new Set(pinnedVersions).size, 1, "README and skill must pin the same package version");
+
+  // The plugin can stay on an older package version, but every call must name the same exact one.
+  const pinnedVersions = new Set();
+  for (const [name, text] of Object.entries({ pluginReadme, skill })) {
+    const calls = [...text.matchAll(/npx(?:\.cmd)?(?: --\S+)* codex-claude-code-chat-exporter([^\s`]*)/gu)];
+    assert.ok(calls.length > 0, `${name}: package call is missing`);
+    for (const [call, version] of calls) {
+      assert.match(version, /^@\d+\.\d+\.\d+$/u, `${name}: ${call}`);
+      pinnedVersions.add(version);
+    }
+  }
+  assert.equal(pinnedVersions.size, 1, "README and skill must pin the same package version");
 });
 
 test("internal relative documentation links resolve to repository files", async () => {
