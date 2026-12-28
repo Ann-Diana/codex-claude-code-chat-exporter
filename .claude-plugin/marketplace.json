@@ -6,9 +6,9 @@
   },
   "plugins": [
     {
-      "name": "local-chat-exporter",
-      "source": "./plugins/local-chat-exporter",
-      "description": "Export local Codex and Claude Code chats to Markdown, HTML, Word and PDF.",
+      "name": "takeyourchat",
+      "source": "./plugins/takeyourchat",
+      "description": "You decide where the conversation goes. Export local Codex and Claude Code chats to Markdown, HTML, Word and PDF.",
       "category": "productivity"
     }
   ]

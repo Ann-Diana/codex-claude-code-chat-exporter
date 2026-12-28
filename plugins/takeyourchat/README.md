@@ -1,4 +1,6 @@
-# Local Chat Exporter
+# TakeYourChat
+
+**You decide where the conversation goes.**
 
 A plugin for Codex and Claude Code with one skill, `export-chats`. It exports the chats that Codex or Claude Code stored on your computer to Markdown, HTML, Word and PDF.
 
@@ -15,21 +17,21 @@ Codex:
 
 ```text
 codex plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter
-codex plugin add local-chat-exporter@ann-diana
+codex plugin add takeyourchat@ann-diana
 ```
 
 Claude Code:
 
 ```text
 claude plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter
-claude plugin install local-chat-exporter@ann-diana
+claude plugin install takeyourchat@ann-diana
 ```
 
 Start a new session afterwards.
 
 ## Use
 
-Ask in your own words, for example: "Export my Codex chats of this project as PDF." You can also call the skill directly: type `$` in Codex and choose `export-chats`, or enter `/local-chat-exporter:export-chats` in Claude Code.
+Ask in your own words, for example: "Export my Codex chats of this project as PDF." You can also call the skill directly: type `$` in Codex and choose `export-chats`, or enter `/takeyourchat:export-chats` in Claude Code.
 
 The skill asks for source, scope and target folder. It shows the exact command and exports only after your yes.
 

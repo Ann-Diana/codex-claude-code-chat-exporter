@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 The latest published release of the command line is `0.5.0`, dated 2026-12-27. It is available on [npm](https://www.npmjs.com/package/codex-claude-code-chat-exporter).
 
-The VS Code extension has its own version numbers. Its changes since `v0.4.0` follow the notes for the command line. Changes to the export itself also apply to the command line.
+The TakeYourChat plugin and the VS Code extension have their own version numbers. The changes to the extension since `v0.4.0` follow the notes for the command line. Changes to the export itself also apply to the command line.
 
 ## 0.5.0 – 2026-12-27
 
@@ -13,6 +13,12 @@ The VS Code extension has its own version numbers. Its changes since `v0.4.0` fo
 - Include every export change listed below for the VS Code extension, such as `--session`, `--session-filter` and tables in Word and PDF.
 - Hide the whole path of a local link in Word and PDF when a path with forward slashes contains an escaped closing parenthesis, as in `/srv/a\).docx`. Previously, the rest of the path stayed visible after the link label.
 - Keep the existing scripts in `bin` and their options. The archive format stays at version 1.
+
+## TakeYourChat plugin
+
+### TakeYourChat 0.1.0
+
+- Ask Codex or Claude Code for a chat export in your own words. The plugin adds the skill `export-chats`, which agrees on source, scope and target folder, shows the exact command and tells the assistant to wait for your yes. The export runs locally with version `0.5.0` of the command line through npx. Node.js 22 or later is required.
 
 ## VS Code extension since v0.4.0
 

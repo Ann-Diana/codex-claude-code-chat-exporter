@@ -1,8 +1,8 @@
 {
-  "name": "local-chat-exporter",
-  "displayName": "Local Chat Exporter",
+  "name": "takeyourchat",
+  "displayName": "TakeYourChat",
   "version": "0.1.0",
-  "description": "Export local Codex and Claude Code chats to Markdown, HTML, Word and PDF.",
+  "description": "You decide where the conversation goes. Export local Codex and Claude Code chats to Markdown, HTML, Word and PDF.",
   "author": {
     "name": "Ann-Diana",
     "url": "https://github.com/Ann-Diana"

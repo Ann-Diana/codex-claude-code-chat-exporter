@@ -16,6 +16,7 @@ const publicDocuments = [
   "FAQ.md",
   "integrations/vscode/README.md",
   "docs/recorded-project-selection.md",
+  "plugins/takeyourchat/README.md",
 ];
 const SUPPORT_ISSUES_URL = "https://github.com/Ann-Diana/codex-claude-code-chat-exporter/issues";
 const SUPPORT_ISSUES_LINK_PREFIX = "- [Support and bug reports: GitHub Issues](";
@@ -617,6 +618,27 @@ test("root README references the approved local visuals and output targets", asy
     pngDimensions(await fs.readFile(path.join(repositoryRoot, originalLinks[1][1]))),
     { width: 1300, height: 1255 },
   );
+});
+
+test("TakeYourChat plugin manifests, install commands and pinned package version agree", async () => {
+  const read = (...parts) => fs.readFile(path.join(repositoryRoot, ...parts), "utf8");
+  const marketplace = JSON.parse(await read(".claude-plugin", "marketplace.json"));
+  const [entry] = marketplace.plugins;
+  const plugin = JSON.parse(await read(entry.source, ".claude-plugin", "plugin.json"));
+  const pluginReadme = await read(entry.source, "README.md");
+  const skill = await read(entry.source, "skills", "export-chats", "SKILL.md");
+
+  assert.equal(marketplace.plugins.length, 1);
+  assert.equal(plugin.name, entry.name);
+  assert.equal(plugin.description, entry.description);
+  assert.ok((await read("CHANGELOG.md")).includes(`### ${plugin.displayName} ${plugin.version}`));
+  for (const text of [await read("README.md"), pluginReadme]) {
+    assert.ok(text.includes(`codex plugin add ${plugin.name}@${marketplace.name}`));
+    assert.ok(text.includes(`claude plugin install ${plugin.name}@${marketplace.name}`));
+  }
+  const pinnedVersions = [...`${pluginReadme}\n${skill}`.matchAll(/codex-claude-code-chat-exporter@([0-9.]+[0-9])/gu)].map((match) => match[1]);
+  assert.ok(pinnedVersions.length > 0);
+  assert.equal(new Set(pinnedVersions).size, 1, "README and skill must pin the same package version");
 });
 
 test("internal relative documentation links resolve to repository files", async () => {
