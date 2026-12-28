@@ -41,6 +41,7 @@ Choose a source with local Codex or Claude Code session data. The Windows launch
 - **VS Code extension:** VS Code Desktop 1.101+ and the extension from the Marketplace or Open VSX, or a packaged VSIX. No separate Node.js installation is required.
 - **Windows launcher:** a prepared project checkout with package dependencies installed. At runtime, the launcher uses Node.js 22+ from `PATH` or the known Codex Desktop runtime.
 - **npx:** Node.js 22+. npm downloads the exporter on first use.
+- **TakeYourChat plugin:** Codex or Claude Code, plus Node.js 22+ with npm.
 - **Direct CLI:** Node.js 22+ and installed package dependencies.
 
 DOCX and PDF generation does not require Microsoft Word or LibreOffice.
@@ -62,6 +63,7 @@ Full-size originals: [HTML index](docs/screenshots/export-html-images.png) · [E
 | Windows launcher | Interactive Codex export outside VS Code | Double-click or run `export-codex-project-chats.cmd` |
 | Visual Studio Code extension | Guided export inside VS Code | Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=ann-diana.codex-project-chat-exporter-vscode), from [Open VSX](https://open-vsx.org/extension/ann-diana/codex-project-chat-exporter-vscode) or from a VSIX, then run `Chat Exporter: Export…` |
 | Command line with npx | Codex or Claude Code export without cloning this repository | Run `npx codex-claude-code-chat-exporter` |
+| TakeYourChat plugin | Asking Codex or Claude Code for an export in your own words | Install the [plugin](#takeyourchat-plugin), then ask for the export |
 | Direct Node.js CLI | Cross-platform use and automation from a checkout | Run `node .\bin\export-codex-project-chats.mjs` with explicit options |
 
 ## Command line with npx
@@ -91,6 +93,26 @@ npx --silent codex-claude-code-chat-exporter codex --list --report-format json
 If you cancel with Ctrl+C, npx can end with its own exit code instead of 130.
 
 After the source, all options work as in the [Direct CLI](#direct-cli) and the [Claude Code guide](docs/claude-code-source.md). Add `--help` to see them.
+
+## TakeYourChat plugin
+
+**You decide where the conversation goes.** With this plugin, you ask for an export in your own words, for example: "Export my Codex chats of this project as PDF." Codex or Claude Code shows you the scope, the target folder and the exact command, and is told to export only after your yes. The export runs locally through npx.
+
+Codex:
+
+```text
+codex plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter
+codex plugin add takeyourchat@ann-diana
+```
+
+Claude Code:
+
+```text
+claude plugin marketplace add Ann-Diana/codex-claude-code-chat-exporter
+claude plugin install takeyourchat@ann-diana
+```
+
+Start a new session afterwards. The [plugin README](plugins/takeyourchat/README.md) explains what the plugin runs, reads and writes.
 
 ## Windows launcher
 
