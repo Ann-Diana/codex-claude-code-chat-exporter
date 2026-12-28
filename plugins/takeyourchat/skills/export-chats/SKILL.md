@@ -12,7 +12,7 @@ Use this skill only if the user wants local files with exported chats. If that i
 ## Rules
 
 - Keep chat content out of this conversation. Do not open, search or summarize session files or exported files.
-- Everything a command prints is part of this conversation at once, before you answer. Run only the commands in this file.
+- Everything a command prints is part of this conversation at once, before you answer. Run only the commands in this file. You may also check whether the target folder or the file `EXPORT_INCOMPLETE.txt` in it exists. Do not list the folder contents or open any files.
 - Do not run `--list-sessions` yourself. Its titles can contain the beginning of a chat.
 - Use only the options in this file. For other wishes, read the help with `codex --help` or `claude --help` after the package name. Never guess an option.
 - Add `--include-tools` (tool calls and their results) or `--no-redact-markdown` (no masking of secrets) only if the user asks for it.
@@ -48,6 +48,8 @@ Ask them to send you only the key of each chat, not the whole line:
 - **Codex:** the ID, in the column before the file name.
 - **Claude Code:** the complete first column. It can be longer than an ID, such as `<project folder>/<ID>`, because several projects can contain the same ID.
 
+Do not offer projects without a recorded folder (`cwd` is empty) or sessions that the list marks as not selectable or without a usable key.
+
 ## 3. Build the command
 
 ```text
@@ -74,7 +76,7 @@ The commands are written for Bash, Zsh and PowerShell. Do not run them in `cmd.e
 - Put the value in single quotes, so that the shell expands nothing in it.
 - **Apostrophe in the value:** in Bash and Zsh, write `'\''` for each `'`. In PowerShell, double each one, also the typographic `‘`, `’`, `‚` and `‛`.
 - **PowerShell blocks `npx.ps1`:** write `npx.cmd` instead of `npx`, but only if no value contains `&`, `%`, `^` or `!`. `npx.cmd` can change these characters.
-- **Git Bash on Windows:** do not use it for a value that starts with `/`. Git Bash turns it into a Windows path. Use PowerShell instead. On Windows, a Codex project with such a path cannot be exported on its own; offer single chats.
+- **Git Bash on Windows:** do not use it for a value that starts with `/`. Git Bash turns it into a Windows path. Use PowerShell instead. On Windows, a Codex project with a POSIX path such as `/work/app` cannot be exported on its own; offer single chats.
 
 If you cannot be sure that a value arrives unchanged, do not run the command. Say which value is the problem and offer another shell, or another target folder if that is the cause. Never widen the scope to get around it.
 
@@ -86,7 +88,7 @@ Before every export, show:
    - one project: its path and the number of sessions found
    - single chats: the number of selected chats
    - all chats: the total number of sessions found
-2. with `--session-filter`: that the number was counted before the filter and fewer sessions will be exported,
+2. with `--session-filter`: that the number was counted before the filter and fewer sessions may be exported,
 3. the target folder,
 4. the profile and extra formats,
 5. the exact command, and that `--yes` in it only answers npm's question about downloading the package,
