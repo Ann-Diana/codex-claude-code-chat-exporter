@@ -11,9 +11,9 @@ permissions:
   contents: read
 
 jobs:
-  # Pull requests that only change the plugin folder, docs/ or Markdown files in
-  # the root run the documentation test. Everything else runs all tests, also
-  # when this job fails or cannot tell what changed.
+  # Pull requests that only change documentation, images, the plugin folder or
+  # the two tests that read them run the documentation and VS Code tests.
+  # Everything else runs all tests, also when this job fails or finds no files.
   scope:
     runs-on: ubuntu-latest
     outputs:
@@ -28,7 +28,9 @@ jobs:
         run: |
           files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           echo "$files"
-          if [ -n "$files" ] && ! grep -qvE '^(plugins/|docs/|[^/]+\.md$)' <<< "$files"; then
+          docs='^(plugins/|docs/|[^/]+\.md$|integrations/vscode/([^/]+\.md$|images/)'
+          docs+='|tests/documentation-contract\.test\.mjs$|integrations/vscode/tests/packaged-vsix\.test\.mjs$)'
+          if [ -n "$files" ] && ! grep -qvE "$docs" <<< "$files"; then
             echo "docs-only=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -54,6 +56,8 @@ jobs:
         run: npm test
       - if: needs.scope.outputs.docs-only == 'true'
         run: npm run test:docs
+      - if: needs.scope.outputs.docs-only == 'true'
+        run: npm run test:vscode
 
   macos:
     name: test (macos-latest, 22)
