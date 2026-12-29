@@ -54,6 +54,8 @@ The command contains `--yes`. It only answers npm's question whether to download
 
 Exports can contain private messages, user names, file paths, source code and attachments. Masking of secrets is not complete. Check every file before you share it.
 
+The [privacy policy](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/blob/main/plugins/takeyourchat/PRIVACY.md) explains who can see which data and how long it is kept.
+
 ## Help
 
 - **The export does not start:** check with `node --version` that Node.js 22 or newer is installed.
