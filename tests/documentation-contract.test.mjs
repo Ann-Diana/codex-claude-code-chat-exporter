@@ -626,11 +626,15 @@ test("TakeYourChat plugin manifests, install commands and pinned package version
   const entry = marketplace.plugins.find((plugin) => plugin.name === "takeyourchat");
   assert.ok(entry, "TakeYourChat is missing in the marketplace");
   const plugin = JSON.parse(await read(entry.source, ".claude-plugin", "plugin.json"));
+  const portable = JSON.parse(await read(entry.source, "plugin.json"));
   const pluginReadme = await read(entry.source, "README.md");
   const skill = await read(entry.source, "skills", "export-chats", "SKILL.md");
 
   assert.equal(plugin.name, entry.name);
   assert.equal(plugin.description, entry.description);
+  for (const field of ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]) {
+    assert.deepEqual(portable[field], plugin[field], `plugin.json: ${field}`);
+  }
   assert.ok((await read("CHANGELOG.md")).includes(`### ${plugin.displayName} ${plugin.version}`));
   for (const text of [await read("README.md"), pluginReadme]) {
     for (const command of [

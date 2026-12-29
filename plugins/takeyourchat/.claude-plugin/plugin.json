@@ -10,7 +10,7 @@
   "homepage": "https://github.com/Ann-Diana/codex-claude-code-chat-exporter#readme",
   "repository": "https://github.com/Ann-Diana/codex-claude-code-chat-exporter",
   "license": "MIT",
-  "icon": "./.claude-plugin/icon.png",
+  "icon": "./assets/icon.png",
   "privacyPolicyUrl": "https://github.com/Ann-Diana/codex-claude-code-chat-exporter/blob/main/plugins/takeyourchat/PRIVACY.md",
   "keywords": ["chat-export", "codex", "claude-code", "markdown", "docx", "pdf"]
 }
