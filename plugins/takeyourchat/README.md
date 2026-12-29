@@ -31,7 +31,13 @@ Start a new session afterwards.
 
 ## Use
 
-Ask in your own words, for example: "Export my Codex chats of this project as PDF." You can also call the skill directly: type `$` in Codex and choose `export-chats`, or enter `/takeyourchat:export-chats` in Claude Code.
+Ask in your own words, for example:
+
+- "Export my Codex chats of this project as PDF."
+- "Export a single Claude Code chat as a Word file." You pick the chat from a list in your own terminal.
+- "Export all my Claude Code chats to Markdown and HTML."
+
+You can also call the skill directly: type `$` in Codex and choose `export-chats`, or enter `/takeyourchat:export-chats` in Claude Code.
 
 The skill asks for source, scope and target folder, shows the exact command and tells the assistant to export only after your yes. This is an instruction, not a technical barrier. The permission prompts of Codex and Claude Code still apply.
 
@@ -47,5 +53,12 @@ The command contains `--yes`. It only answers npm's question whether to download
 - **Not meant for the conversation:** chat content. The skill tells the assistant not to open session files or exports. For single chats you run the chat list in your own terminal, because its titles can contain the beginning of a chat.
 
 Exports can contain private messages, user names, file paths, source code and attachments. Masking of secrets is not complete. Check every file before you share it.
+
+## Help
+
+- **The export does not start:** check with `node --version` that Node.js 22 or newer is installed.
+- **The target folder contains `EXPORT_INCOMPLETE.txt`:** the export is not complete. Export again into a new folder.
+- **Questions and bugs:** [open an issue](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/issues). Issues are public, so do not attach chats or exports.
+- **Security problems:** follow the [security policy](https://github.com/Ann-Diana/codex-claude-code-chat-exporter/blob/main/SECURITY.md#reporting-a-vulnerability).
 
 More about formats, profiles and limits: [Codex & Claude Code Chat Exporter](https://github.com/Ann-Diana/codex-claude-code-chat-exporter#readme).
